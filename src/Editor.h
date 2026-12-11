@@ -1,0 +1,92 @@
+#pragma once
+
+#include "DrawingState.h"
+
+#include <wx/wx.h>
+#include <optional>
+
+class DrawingCanvas;
+
+class MainFrame : public wxFrame {
+public:
+    MainFrame();
+    void UpdateInformation();
+    vector2::DrawingState& State() { return state_; }
+    bool SnapEnabled() const { return snapEnabled_; }
+    bool IsViewMode() const { return viewMode_; }
+
+private:
+    void SetViewMode(bool viewMode);
+    bool ConfirmDiscard();
+    bool Save(bool saveAs);
+    void OnNew(wxCommandEvent&);
+    void OnOpen(wxCommandEvent&);
+    void OnSave(wxCommandEvent&);
+    void OnSaveAs(wxCommandEvent&);
+    void OnExit(wxCommandEvent&);
+    void OnClose(wxCloseEvent&);
+    void OnUndo(wxCommandEvent&);
+    void OnRedo(wxCommandEvent&);
+    void OnSnap(wxCommandEvent& event);
+    void OnZoomIn(wxCommandEvent&);
+    void OnZoomOut(wxCommandEvent&);
+    void OnFit(wxCommandEvent&);
+    void OnAbout(wxCommandEvent&);
+
+    vector2::DrawingState state_;
+    DrawingCanvas* canvas_ = nullptr;
+    wxStaticText* instruction_ = nullptr;
+    wxStaticText* details_ = nullptr;
+    wxString path_;
+    bool snapEnabled_ = true;
+    bool viewMode_ = false;
+};
+
+class DrawingCanvas : public wxPanel {
+public:
+    explicit DrawingCanvas(MainFrame* frame);
+    void FitPage();
+    void Zoom(double factor, wxPoint anchor);
+    void ZoomAtCentre(double factor);
+    void ResetInteraction();
+    void RefreshCandidate();
+    void UpdateScrollbars();
+    const std::optional<vector2::Point>& Candidate() const { return candidate_; }
+    double ZoomFactor() const { return pixelsPerUnit_; }
+
+private:
+    vector2::Point ToDrawing(wxPoint screen) const;
+    vector2::Point Snap(vector2::Point point) const;
+    void UpdateCandidate(wxPoint position);
+    void OnPaint(wxPaintEvent&);
+    void StartPan(wxPoint position, bool leftButton);
+    void EndPan(wxPoint position);
+    void OnLeftDown(wxMouseEvent& event);
+    void OnLeftUp(wxMouseEvent& event);
+    void OnMiddleDown(wxMouseEvent& event);
+    void OnMiddleUp(wxMouseEvent& event);
+    void OnMotion(wxMouseEvent& event);
+    void OnLeave(wxMouseEvent&);
+    void OnWheel(wxMouseEvent& event);
+    void OnKeyDown(wxKeyEvent& event);
+    void OnCaptureLost(wxMouseCaptureLostEvent&);
+    void OnScroll(wxScrollWinEvent& event);
+    void OnSize(wxSizeEvent& event);
+
+    struct ScrollAxis {
+        double minimum = 0;
+        double span = 1;
+        int thumb = 1;
+    };
+    MainFrame* frame_;
+    double pixelsPerUnit_ = 2.0;
+    double offsetX_ = 40;
+    double offsetY_ = 40;
+    bool panning_ = false;
+    bool panWithLeft_ = false;
+    bool trackingScrollbar_ = false;
+    ScrollAxis horizontal_;
+    ScrollAxis vertical_;
+    wxPoint lastMouse_;
+    std::optional<vector2::Point> candidate_;
+};
