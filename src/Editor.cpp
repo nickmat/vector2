@@ -5,7 +5,12 @@
 #include <wx/filedlg.h>
 #include <wx/filename.h>
 #include <wx/graphics.h>
+#include <wx/iconbndl.h>
 #include <wx/toolbar.h>
+
+#ifndef __WXMSW__
+#include "../assets/vector.xpm"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +35,19 @@ constexpr int ScrollStep = 40;
 
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, "Vector2", wxDefaultPosition, wxSize(1050, 750)) {
+#ifdef __WXMSW__
+    wxIconBundle icons;
+    for (int size : {16, 24, 32, 48, 64, 128, 256}) {
+        wxIcon icon("VECTOR_ICON", wxBITMAP_TYPE_ICO_RESOURCE, size, size);
+        if (icon.IsOk()) icons.AddIcon(icon);
+    }
+    if (icons.IsEmpty()) wxLogError("Could not load the Vector application icon.");
+    else SetIcons(icons);
+#else
+    wxIcon icon(vector_icon_xpm);
+    if (!icon.IsOk()) wxLogError("Could not load the Vector application icon.");
+    else SetIcon(icon);
+#endif
     auto* file = new wxMenu;
     file->Append(wxID_NEW, "&New\tCtrl+N");
     file->Append(wxID_OPEN, "&Open...\tCtrl+O");

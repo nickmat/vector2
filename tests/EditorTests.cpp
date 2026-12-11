@@ -1,5 +1,7 @@
 #include "Editor.h"
 
+#include <wx/iconbndl.h>
+
 #include <cmath>
 #include <iostream>
 
@@ -37,6 +39,9 @@ int main(int argc, char** argv) {
     auto* frame = new MainFrame();
     frame->Show();
     wxTheApp->Yield();
+    Check(frame->GetIcons().GetIconCount() >= 2, "window has a multi-size application icon");
+    Check(frame->GetIcons().GetIcon(wxSize(16, 16), wxIconBundle::FALLBACK_NONE).IsOk(), "16 pixel icon is available");
+    Check(frame->GetIcons().GetIcon(wxSize(48, 48), wxIconBundle::FALLBACK_NONE).IsOk(), "48 pixel icon is available");
     DrawingCanvas* canvas = nullptr;
     for (auto* child : frame->GetChildren()) {
         if ((canvas = dynamic_cast<DrawingCanvas*>(child))) break;

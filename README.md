@@ -2,6 +2,8 @@
 
 Vector2 is an early C++17/wxWidgets vector drawing application inspired by Vector for the Psion. This first milestone supports step-by-step line drawing on an A4 page (1:1, millimetres). It saves and opens its own SVG subset; arbitrary SVG files are not yet supported.
 
+The application icon is derived from `vector.gif`: `assets/vector.ico` provides Windows executable and window icons, and `assets/vector.xpm` provides the window icon on other platforms. Both are embedded at build time.
+
 ## Using the application
 
 - Click to set a line's start point, move the mouse to preview, and click to set its end. Continue drawing more lines in the same way. Press Escape to cancel an unfinished line.
