@@ -24,9 +24,9 @@ enum {
     ID_ViewMode,
     ID_ZoomIn,
     ID_ZoomOut,
-    ID_Fit
+    ID_Fit,
+    ID_GridVisible
 };
-constexpr double GridSpacing = 5.0;
 constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
@@ -65,6 +65,8 @@ MainFrame::MainFrame()
     view->AppendSeparator();
     view->AppendCheckItem(ID_Snap, "&Grid and endpoint snap");
     view->Check(ID_Snap, true);
+    view->AppendCheckItem(ID_GridVisible, "Show g&rid");
+    view->Check(ID_GridVisible, true);
     view->Append(ID_ZoomIn, "Zoom &in\tCtrl++");
     view->Append(ID_ZoomOut, "Zoom &out\tCtrl+-");
     view->Append(ID_Fit, "&Fit page\tCtrl+0");
@@ -119,6 +121,10 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetViewMode(false); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetViewMode(true); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
+        gridMode_ = event.IsChecked() ? vector2::GridMode::Visible : vector2::GridMode::Hidden;
+        canvas_->Refresh(false);
+    }, ID_GridVisible);
     Bind(wxEVT_MENU, &MainFrame::OnZoomIn, this, ID_ZoomIn);
     Bind(wxEVT_MENU, &MainFrame::OnZoomOut, this, ID_ZoomOut);
     Bind(wxEVT_MENU, &MainFrame::OnFit, this, ID_Fit);
@@ -129,6 +135,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(snapEnabled_); }, ID_Snap);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(viewMode_); }, ID_ViewMode);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(!viewMode_); }, ID_Line);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     Centre();
     UpdateInformation();
 }
@@ -278,7 +285,8 @@ vector2::Point DrawingCanvas::Snap(vector2::Point point) const {
         }
     }
     if (endpoint) return *endpoint;
-    return {std::round(point.x / GridSpacing) * GridSpacing, std::round(point.y / GridSpacing) * GridSpacing};
+    return {std::round(point.x / vector2::GridSpacing) * vector2::GridSpacing,
+            std::round(point.y / vector2::GridSpacing) * vector2::GridSpacing};
 }
 
 void DrawingCanvas::UpdateCandidate(wxPoint position) {
@@ -374,6 +382,9 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     gc->SetBrush(*wxWHITE_BRUSH);
     gc->DrawRectangle(x(0), y(0), doc.pageWidthMm * doc.drawingScale * pixelsPerUnit_,
         doc.pageHeightMm * doc.drawingScale * pixelsPerUnit_);
+    const wxSize size = GetClientSize();
+    vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
+                      pixelsPerUnit_, FromDIP(2));
     wxGraphicsPenInfo linePen(*wxBLACK);
     linePen.Width(std::max(1.0, 0.25 * doc.drawingScale * pixelsPerUnit_));
     gc->SetPen(gc->CreatePen(linePen));

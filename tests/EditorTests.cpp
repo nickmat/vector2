@@ -1,9 +1,11 @@
 #include "Editor.h"
 
+#include <wx/dcmemory.h>
 #include <wx/iconbndl.h>
 
 #include <cmath>
 #include <iostream>
+#include <memory>
 
 class TestApp : public wxApp {
 public:
@@ -31,11 +33,62 @@ void Wheel(DrawingCanvas* canvas, int rotation, bool control, bool shift = false
     event.SetShiftDown(shift);
     canvas->GetEventHandler()->ProcessEvent(event);
 }
+wxImage RenderGrid(vector2::GridMode mode, double offsetX = 3, double offsetY = 7, double zoom = 2, int dotSize = 2) {
+    wxBitmap bitmap(70, 70);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) vector2::DrawGrid(*gc, mode, 70, 70, offsetX, offsetY, zoom, dotSize);
+        else Check(false, "create grid graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 }
 
 int main(int argc, char** argv) {
     if (!wxEntryStart(argc, argv)) return 1;
     if (!wxTheApp->CallOnInit()) { wxEntryCleanup(); return 1; }
+    Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 2) == 10, "visible spacing matches snap spacing");
+    Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 0.001) == 15.625, "dense grid thins by powers of five");
+    Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 1, 6) == 25, "larger dots do not overlap at high DPI");
+    Check(vector2::GridScreenSpacing(vector2::GridMode::Hidden, 2) == 0, "hidden grid has no spacing");
+    Check(vector2::GridDotSize(10, 2) == 2 && vector2::GridDotSize(20, 2) == 3 &&
+          vector2::GridDotSize(40, 2) == 6 && vector2::GridDotSize(100, 2) == 6,
+          "smaller dots grow with displayed spacing within bounds");
+    Check(vector2::GridDotSize(20, 4) == 4 && vector2::GridDotSize(50, 4) == 8 &&
+          vector2::GridDotSize(100, 4) == 12, "dot size respects DPI-aware limits");
+    const auto negative = vector2::GridPositions(40, -7, 10);
+    Check(negative.size() == 4 && negative[0] == 3 && negative[1] == 13, "grid remains aligned when panned across origin");
+    const wxImage visible = RenderGrid(vector2::GridMode::Visible);
+    const wxImage hidden = RenderGrid(vector2::GridMode::Hidden);
+    Check(visible.IsOk() && hidden.IsOk(), "render grid bitmaps");
+    if (visible.IsOk() && hidden.IsOk()) {
+        Check(visible.GetRed(3, 7) >= 180 && visible.GetRed(3, 7) <= 190, "grid dots use the lighter grey");
+        Check(visible.GetRed(3, 7) < 230 && visible.GetRed(13, 7) < 230 && visible.GetRed(43, 7) < 230, "major row displays every dot");
+        Check(visible.GetRed(2, 6) < 230 && visible.GetRed(3, 7) < 230 &&
+              visible.GetRed(1, 7) == 255 && visible.GetRed(4, 7) == 255,
+              "two-pixel dot is aligned on its grid point");
+        Check(visible.GetRed(3, 17) < 230 && visible.GetRed(53, 17) < 230 && visible.GetRed(13, 17) == 255 && visible.GetRed(43, 17) == 255, "minor row displays every fifth dot");
+        Check(visible.GetRed(13, 57) < 230 && visible.GetRed(53, 57) < 230, "next major row displays every dot");
+        Check(hidden.GetRed(3, 7) == 255, "hidden mode renders no dots");
+        const wxImage panned = RenderGrid(vector2::GridMode::Visible, -7, -3);
+        Check(panned.IsOk() && panned.GetRed(43, 7) < 230 && panned.GetRed(3, 47) < 230 && panned.GetRed(3, 7) == 255, "panning preserves major and minor alignment");
+        const wxImage zoomed = RenderGrid(vector2::GridMode::Visible, 10, 10, 0.5);
+        Check(zoomed.IsOk() && zoomed.GetRed(10, 10) < 230 && zoomed.GetRed(9, 9) < 230 &&
+              zoomed.GetRed(11, 10) == 255 && zoomed.GetRed(23, 23) < 230,
+              "zoomed-out grid retains small major intersections");
+        const wxImage zoomedIn = RenderGrid(vector2::GridMode::Visible, 3, 7, 4);
+        Check(zoomedIn.IsOk() && zoomedIn.GetRed(2, 6) < 230 && zoomedIn.GetRed(4, 8) < 230 &&
+              zoomedIn.GetRed(1, 7) == 255 && zoomedIn.GetRed(5, 7) == 255,
+              "dots grow from two to three pixels as spacing doubles");
+        const wxImage highDpi = RenderGrid(vector2::GridMode::Visible, 10, 10, 4, 4);
+        Check(highDpi.IsOk() && highDpi.GetRed(8, 8) < 230 && highDpi.GetRed(11, 11) < 230 &&
+              highDpi.GetRed(7, 10) == 255 && highDpi.GetRed(12, 10) == 255,
+              "DPI-scaled dot uses the supplied minimum size");
+    }
     auto* frame = new MainFrame();
     frame->Show();
     wxTheApp->Yield();
@@ -48,6 +101,26 @@ int main(int argc, char** argv) {
     }
     Check(canvas != nullptr, "find drawing canvas");
     if (canvas) {
+        wxMenu* viewMenu = frame->GetMenuBar()->GetMenu(frame->GetMenuBar()->FindMenu("View"));
+        const int gridId = viewMenu->FindItem("Show grid");
+        Check(gridId != wxNOT_FOUND, "find grid visibility menu");
+        if (gridId != wxNOT_FOUND) {
+            Check(frame->GetGridMode() == vector2::GridMode::Visible, "combined grid visible by default");
+            wxCommandEvent gridEvent(wxEVT_MENU, gridId);
+            gridEvent.SetInt(0);
+            frame->GetEventHandler()->ProcessEvent(gridEvent);
+            Check(frame->GetGridMode() == vector2::GridMode::Hidden && frame->SnapEnabled(), "hidden grid leaves snapping enabled");
+            Check(!frame->State().IsModified(), "grid display changes do not modify the document");
+            gridEvent.SetInt(1);
+            frame->GetEventHandler()->ProcessEvent(gridEvent);
+            Check(frame->GetGridMode() == vector2::GridMode::Visible, "combined grid restored");
+            wxCommandEvent snapEvent(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
+            snapEvent.SetInt(0);
+            frame->GetEventHandler()->ProcessEvent(snapEvent);
+            Check(!frame->SnapEnabled() && frame->GetGridMode() == vector2::GridMode::Visible, "disabling snap leaves grid visible");
+            snapEvent.SetInt(1);
+            frame->GetEventHandler()->ProcessEvent(snapEvent);
+        }
         canvas->FitPage();
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate().has_value(), "mouse position produces candidate");

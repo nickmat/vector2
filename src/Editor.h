@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DrawingState.h"
+#include "Grid.h"
 
 #include <wx/wx.h>
 #include <optional>
@@ -14,6 +15,7 @@ public:
     vector2::DrawingState& State() { return state_; }
     bool SnapEnabled() const { return snapEnabled_; }
     bool IsViewMode() const { return viewMode_; }
+    vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
     void SetViewMode(bool viewMode);
@@ -40,6 +42,7 @@ private:
     wxString path_;
     bool snapEnabled_ = true;
     bool viewMode_ = false;
+    vector2::GridMode gridMode_ = vector2::GridMode::Visible;
 };
 
 class DrawingCanvas : public wxPanel {
