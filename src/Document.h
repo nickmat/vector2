@@ -15,11 +15,16 @@ struct Line {
     Point end;
 };
 
+struct Polyline {
+    std::vector<Point> points;
+};
+
 struct Document {
     double pageWidthMm = 210;
     double pageHeightMm = 297;
     double drawingScale = 1;
     std::vector<Line> lines;
+    std::vector<Polyline> polylines;
 };
 
 bool SaveSvg(const Document& document, const wxString& path, wxString& error);

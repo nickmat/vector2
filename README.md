@@ -1,18 +1,19 @@
 # Vector2
 
-Vector2 is an early C++17/wxWidgets vector drawing application inspired by Vector for the Psion. This first milestone supports step-by-step line drawing on an A4 page (1:1, millimetres). It saves and opens its own SVG subset; arbitrary SVG files are not yet supported.
+Vector2 is an early C++17/wxWidgets vector drawing application inspired by Vector for the Psion. It supports step-by-step line and polyline drawing on an A4 page (1:1, millimetres). It saves and opens its own SVG subset; arbitrary SVG files are not yet supported.
 
 The application icon is derived from `vector.gif`: `assets/vector.ico` provides Windows executable and window icons, and `assets/vector.xpm` provides the window icon on other platforms. Both are embedded at build time.
 
 ## Using the application
 
-- Click to set a line's start point, move the mouse to preview, and click to set its end. Continue drawing more lines in the same way. Press Escape to cancel an unfinished line.
+- Select **Line** (L), click to set its start point, move the mouse to preview, and click to set its end.
+- Select **Polyline** (P), click to set the start and subsequent points, and double-click to set the final point and finish. A polyline needs at least two distinct consecutive points; double-clicking the last point already placed also finishes it. Press Escape to cancel the entire unfinished element. Unfinished elements are previews and are not saved.
 - The red cross marks the last confirmed point. It stays in drawing coordinates as the view changes. Drawing outside the page is allowed, but SVG viewers may clip it at the page edge.
-- Grid and endpoint snapping are enabled by default; use **Snap** to toggle both. Grid spacing is 5 mm. Nearby existing line endpoints take priority.
+- Grid and endpoint snapping are enabled by default; use **Snap** to toggle both. Grid spacing is 5 mm. Nearby line endpoints and polyline vertices (including points of the current polyline) take priority.
 - **View > Show grid** displays dots along every fifth row and column; those rows and columns show every grid point. Dot size follows their on-screen spacing, within DPI-aware limits. Grid visibility is independent of snapping and extends outside the page. At low zoom, points are thinned to avoid crowding; snap spacing remains 5 mm. The grid is a view aid and is not saved in SVG drawings.
-- Use **View** (V) to navigate without drawing; left-drag pans in this mode. Select **Line** (L) to draw again. Switching modes cancels an unfinished line.
-- Use the mouse wheel to scroll vertically, Shift+wheel to scroll horizontally, and Ctrl+wheel or the toolbar to zoom. You can also use the scrollbars, or middle-drag to pan in either mode. **Fit page** returns to the page. Zoom does not alter drawing geometry.
-- Use New, Open, Save and Save As for SVG files, and Undo/Redo for completed lines. The application asks before discarding unsaved changes.
+- Use **View** (V) to navigate without drawing; left-drag pans in this mode. Select **Line** or **Polyline** to draw again. Switching modes cancels an unfinished element.
+- Use the mouse wheel to scroll vertically, Shift+wheel to scroll horizontally, and Ctrl+wheel or the toolbar to zoom. You can also use the scrollbars, or middle-drag to pan in any mode. **Fit page** returns to the page. Zoom does not alter drawing geometry.
+- Use New, Open, Save and Save As for SVG files, and Undo/Redo for completed elements. Each polyline is one undo step. The application asks before discarding unsaved changes.
 
 SVG files with content outside the supported subset are rejected rather than silently discarded. Page settings, additional drawing tools, shapes, symbols and connectors are planned for later milestones.
 

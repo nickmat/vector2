@@ -21,6 +21,7 @@ namespace {
 enum {
     ID_Snap = wxID_HIGHEST + 1,
     ID_Line,
+    ID_Polyline,
     ID_ViewMode,
     ID_ZoomIn,
     ID_ZoomOut,
@@ -60,6 +61,7 @@ MainFrame::MainFrame()
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
+    draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
     auto* view = new wxMenu;
     view->AppendCheckItem(ID_ViewMode, "&View mode\tV");
     view->AppendSeparator();
@@ -90,6 +92,7 @@ MainFrame::MainFrame()
     toolbar->AddSeparator();
     toolbar->AddCheckTool(ID_ViewMode, "View", wxArtProvider::GetBitmap(wxART_FIND, wxART_TOOLBAR), wxNullBitmap, "View mode (V): drag to pan");
     toolbar->AddCheckTool(ID_Line, "Line", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), wxNullBitmap, "Line mode (L)");
+    toolbar->AddCheckTool(ID_Polyline, "Polyline", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), wxNullBitmap, "Polyline mode (P)");
     toolbar->AddCheckTool(ID_Snap, "Snap", wxArtProvider::GetBitmap(wxART_TICK_MARK, wxART_TOOLBAR), wxNullBitmap, "Toggle grid and endpoint snap");
     toolbar->AddTool(ID_ZoomIn, "Zoom in", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), "Zoom in");
     toolbar->AddTool(ID_ZoomOut, "Zoom out", wxArtProvider::GetBitmap(wxART_MINUS, wxART_TOOLBAR), "Zoom out");
@@ -118,8 +121,9 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnExit, this, wxID_EXIT);
     Bind(wxEVT_MENU, &MainFrame::OnUndo, this, wxID_UNDO);
     Bind(wxEVT_MENU, &MainFrame::OnRedo, this, wxID_REDO);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetViewMode(false); }, ID_Line);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetViewMode(true); }, ID_ViewMode);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::View); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
     Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
         gridMode_ = event.IsChecked() ? vector2::GridMode::Visible : vector2::GridMode::Hidden;
@@ -133,31 +137,38 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(state_.CanUndo()); }, wxID_UNDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(state_.CanRedo()); }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(snapEnabled_); }, ID_Snap);
-    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(viewMode_); }, ID_ViewMode);
-    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(!viewMode_); }, ID_Line);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::View); }, ID_ViewMode);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     Centre();
     UpdateInformation();
 }
 
-void MainFrame::SetViewMode(bool viewMode) {
-    if (viewMode_ != viewMode) {
+void MainFrame::SetMode(Mode mode) {
+    if (mode_ != mode) {
         state_.Cancel();
-        viewMode_ = viewMode;
+        mode_ = mode;
     }
-    GetToolBar()->ToggleTool(ID_ViewMode, viewMode_);
-    GetToolBar()->ToggleTool(ID_Line, !viewMode_);
-    canvas_->SetCursor(wxCursor(viewMode_ ? wxCURSOR_HAND : wxCURSOR_CROSS));
+    GetToolBar()->ToggleTool(ID_ViewMode, mode_ == Mode::View);
+    GetToolBar()->ToggleTool(ID_Line, mode_ == Mode::Line);
+    GetToolBar()->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
+    canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
+    canvas_->UpdateScrollbars();
     canvas_->RefreshCandidate();
 }
 
 void MainFrame::UpdateInformation() {
-    instruction_->SetLabel(viewMode_
+    instruction_->SetLabel(IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
-        : state_.PendingPoint()
-            ? "Line: choose the endpoint. Esc cancels the line."
-            : "Line: choose the start point. Wheel scrolls; Ctrl+wheel zooms.");
+        : IsPolylineMode()
+            ? (state_.PendingPolyline().empty()
+                ? "Polyline: choose the start point."
+                : "Polyline: click for points; double-click to finish. Esc cancels.")
+            : state_.PendingPoint()
+                ? "Line: choose the endpoint. Esc cancels the line."
+                : "Line: choose the start point. Wheel scrolls; Ctrl+wheel zooms.");
     auto pointText = [](const std::optional<vector2::Point>& p) -> wxString {
         return p ? wxString::Format("%.2f, %.2f mm", p->x, p->y) : wxString("--");
     };
@@ -250,6 +261,7 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     SetCursor(wxCursor(wxCURSOR_CROSS));
     Bind(wxEVT_PAINT, &DrawingCanvas::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &DrawingCanvas::OnLeftDown, this);
+    Bind(wxEVT_LEFT_DCLICK, &DrawingCanvas::OnLeftDoubleClick, this);
     Bind(wxEVT_LEFT_UP, &DrawingCanvas::OnLeftUp, this);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
@@ -278,12 +290,17 @@ vector2::Point DrawingCanvas::Snap(vector2::Point point) const {
     if (!frame_->SnapEnabled()) return point;
     double best = 8.0 / pixelsPerUnit_;
     std::optional<vector2::Point> endpoint;
+    auto consider = [&](const vector2::Point& p) {
+        double distance = std::hypot(point.x - p.x, point.y - p.y);
+        if (distance < best) { best = distance; endpoint = p; }
+    };
     for (const auto& line : frame_->State().GetDocument().lines) {
-        for (const auto& p : {line.start, line.end}) {
-            double distance = std::hypot(point.x - p.x, point.y - p.y);
-            if (distance < best) { best = distance; endpoint = p; }
-        }
+        consider(line.start);
+        consider(line.end);
     }
+    for (const auto& polyline : frame_->State().GetDocument().polylines)
+        for (const auto& p : polyline.points) consider(p);
+    for (const auto& p : frame_->State().PendingPolyline()) consider(p);
     if (endpoint) return *endpoint;
     return {std::round(point.x / vector2::GridSpacing) * vector2::GridSpacing,
             std::round(point.y / vector2::GridSpacing) * vector2::GridSpacing};
@@ -343,14 +360,19 @@ void DrawingCanvas::UpdateScrollbars() {
     double minX = 0, minY = 0;
     double maxX = document.pageWidthMm * document.drawingScale;
     double maxY = document.pageHeightMm * document.drawingScale;
+    auto include = [&](const vector2::Point& point) {
+        minX = std::min(minX, point.x);
+        maxX = std::max(maxX, point.x);
+        minY = std::min(minY, point.y);
+        maxY = std::max(maxY, point.y);
+    };
     for (const auto& line : document.lines) {
-        for (const auto& point : {line.start, line.end}) {
-            minX = std::min(minX, point.x);
-            maxX = std::max(maxX, point.x);
-            minY = std::min(minY, point.y);
-            maxY = std::max(maxY, point.y);
-        }
+        include(line.start);
+        include(line.end);
     }
+    for (const auto& polyline : document.polylines)
+        for (const auto& point : polyline.points) include(point);
+    for (const auto& point : frame_->State().PendingPolyline()) include(point);
     auto update = [this](int orientation, int pixels, double offset, double low, double high, ScrollAxis& axis) {
         constexpr double limit = 1e100;
         const double visible = pixels / pixelsPerUnit_;
@@ -389,6 +411,20 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     linePen.Width(std::max(1.0, 0.25 * doc.drawingScale * pixelsPerUnit_));
     gc->SetPen(gc->CreatePen(linePen));
     for (const auto& line : doc.lines) gc->StrokeLine(x(line.start.x), y(line.start.y), x(line.end.x), y(line.end.y));
+    auto strokePolyline = [&](const std::vector<vector2::Point>& points) {
+        if (points.size() < 2) return;
+        auto path = gc->CreatePath();
+        path.MoveToPoint(x(points[0].x), y(points[0].y));
+        for (size_t i = 1; i < points.size(); ++i) path.AddLineToPoint(x(points[i].x), y(points[i].y));
+        gc->StrokePath(path);
+    };
+    for (const auto& polyline : doc.polylines) strokePolyline(polyline.points);
+    const auto& pending = frame_->State().PendingPolyline();
+    if (!pending.empty()) {
+        gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
+        strokePolyline(pending);
+        if (candidate_) gc->StrokeLine(x(pending.back().x), y(pending.back().y), x(candidate_->x), y(candidate_->y));
+    }
     if (frame_->State().PendingPoint() && candidate_) {
         const auto& start = *frame_->State().PendingPoint();
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
@@ -427,10 +463,24 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     if (panning_) return;
     SetFocus();
     UpdateCandidate(event.GetPosition());
-    if (!frame_->State().ConfirmPoint(*candidate_)) wxBell();
+    if (frame_->IsPolylineMode()) {
+        frame_->State().ConfirmPolylinePoint(*candidate_);
+    } else if (!frame_->State().ConfirmPoint(*candidate_)) {
+        wxBell();
+    }
     UpdateScrollbars();
     frame_->UpdateInformation();
     Refresh(false);
+}
+void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
+    if (!frame_->IsPolylineMode()) {
+        OnLeftDown(event);
+        return;
+    }
+    if (panning_) return;
+    if (!frame_->State().FinishPolyline()) wxBell();
+    UpdateScrollbars();
+    UpdateCandidate(event.GetPosition());
 }
 void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
     if (panning_ && panWithLeft_) EndPan(event.GetPosition());
@@ -472,8 +522,8 @@ void DrawingCanvas::OnWheel(wxMouseEvent& event) {
 void DrawingCanvas::OnKeyDown(wxKeyEvent& event) {
     if (event.GetKeyCode() == WXK_ESCAPE) {
         frame_->State().Cancel();
-        frame_->UpdateInformation();
-        Refresh(false);
+        UpdateScrollbars();
+        RefreshCandidate();
     } else event.Skip();
 }
 void DrawingCanvas::OnCaptureLost(wxMouseCaptureLostEvent&) {

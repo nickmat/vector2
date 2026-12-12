@@ -147,8 +147,58 @@ int main(int argc, char** argv) {
 
         const int viewId = frame->GetMenuBar()->FindMenuItem("View", "View mode");
         const int lineId = frame->GetMenuBar()->FindMenuItem("Draw", "Line");
+        const int polylineId = frame->GetMenuBar()->FindMenuItem("Draw", "Polyline");
+        Check(polylineId != wxNOT_FOUND, "find polyline command");
+        if (polylineId != wxNOT_FOUND) {
+            wxCommandEvent polyline(wxEVT_MENU, polylineId);
+            frame->GetEventHandler()->ProcessEvent(polyline);
+            Check(frame->IsPolylineMode(), "polyline mode selected");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().PendingPolyline().size() == 3 && frame->State().GetDocument().polylines.empty(), "clicks add preview vertices");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 501, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 501, 300);
+            Check(frame->State().PendingPolyline().empty() && frame->State().GetDocument().polylines.size() == 1, "double click completes polyline");
+            if (!frame->State().GetDocument().polylines.empty())
+                Check(frame->State().GetDocument().polylines[0].points.size() == 3, "double click does not add duplicate or moved vertex");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(frame->State().GetDocument().polylines.empty() && frame->State().GetDocument().lines.size() == 1, "undo removes entire polyline only");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(frame->State().GetDocument().polylines.size() == 1, "redo restores polyline");
+            wxCommandEvent snap(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
+            snap.SetInt(0);
+            frame->GetEventHandler()->ProcessEvent(snap);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 320, 170);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 220);
+            const auto start = frame->State().PendingPolyline().front();
+            snap.SetInt(1);
+            frame->GetEventHandler()->ProcessEvent(snap);
+            Mouse(canvas, wxEVT_MOTION, 322, 171);
+            Check(canvas->Candidate() && canvas->Candidate()->x == start.x && canvas->Candidate()->y == start.y, "snap to current polyline start");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 322, 171);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 322, 171);
+            Check(frame->State().GetDocument().polylines.size() == 2 &&
+                  frame->State().GetDocument().polylines.back().points.size() == 3 &&
+                  frame->State().GetDocument().polylines.back().points.back().x == start.x, "double click can close a polyline at its start");
+            Mouse(canvas, wxEVT_MOTION, 322, 171);
+            Check(canvas->Candidate() && canvas->Candidate()->x == start.x && canvas->Candidate()->y == start.y, "snap to completed polyline vertex");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 220);
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(frame->State().PendingPolyline().empty() && frame->State().GetDocument().polylines.size() == 2, "escape discards whole polyline preview");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            wxCommandEvent view(wxEVT_MENU, viewId);
+            frame->GetEventHandler()->ProcessEvent(view);
+            Check(frame->State().PendingPolyline().empty(), "switching mode cancels polyline preview");
+        }
         Check(viewId != wxNOT_FOUND && lineId != wxNOT_FOUND, "find mode menu commands");
         if (viewId != wxNOT_FOUND && lineId != wxNOT_FOUND) {
+            wxCommandEvent selectLine(wxEVT_MENU, lineId);
+            frame->GetEventHandler()->ProcessEvent(selectLine);
             Mouse(canvas, wxEVT_LEFT_DOWN, 450, 350);
             Check(frame->State().PendingPoint().has_value(), "start line before switching modes");
             wxCommandEvent view(wxEVT_MENU, viewId);

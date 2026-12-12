@@ -43,6 +43,12 @@ bool IsValid(const Document& document)
             !std::isfinite(line.end.x) || !std::isfinite(line.end.y))
             return false;
     }
+    for (const auto& polyline : document.polylines) {
+        if (polyline.points.size() < 2) return false;
+        for (const auto& point : polyline.points) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
+        }
+    }
     return true;
 }
 
@@ -132,6 +138,26 @@ bool ParseViewBox(const wxString& text, double (&values)[4])
     return pos == text.length();
 }
 
+bool ParsePolylinePoints(const wxString& text, Polyline& polyline)
+{
+    size_t pos = 0;
+    while (pos < text.length()) {
+        while (pos < text.length() && IsWhitespace(text[pos])) ++pos;
+        if (pos == text.length()) break;
+        const size_t start = pos;
+        while (pos < text.length() && !IsWhitespace(text[pos]) && text[pos] != ',') ++pos;
+        Point point;
+        if (pos == text.length() || text[pos] != ',' ||
+            !ParseNumber(text.Mid(start, pos - start), point.x)) return false;
+        ++pos;
+        const size_t yStart = pos;
+        while (pos < text.length() && !IsWhitespace(text[pos])) ++pos;
+        if (!ParseNumber(text.Mid(yStart, pos - yStart), point.y)) return false;
+        polyline.points.push_back(point);
+    }
+    return polyline.points.size() >= 2;
+}
+
 } // namespace
 
 bool SaveSvg(const Document& document, const wxString& path, wxString& error)
@@ -161,6 +187,17 @@ bool SaveSvg(const Document& document, const wxString& path, wxString& error)
         node->AddAttribute("y1", FormatNumber(line.start.y));
         node->AddAttribute("x2", FormatNumber(line.end.x));
         node->AddAttribute("y2", FormatNumber(line.end.y));
+    }
+    for (const auto& polyline : document.polylines) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "polyline");
+        root->AddChild(node);
+        wxString points;
+        for (const auto& point : polyline.points) {
+            if (!points.empty()) points += " ";
+            points += FormatNumber(point.x) + "," + FormatNumber(point.y);
+        }
+        node->AddAttribute("points", points);
+        node->AddAttribute("fill", "none");
     }
 
     wxTempFileOutputStream stream(path);
@@ -220,16 +257,25 @@ bool LoadSvg(const wxString& path, Document& out, wxString& error)
     for (const wxXmlNode* node = root->GetChildren(); node; node = node->GetNext()) {
         if (IsWhitespaceNode(node))
             continue;
-        if (node->GetType() != wxXML_ELEMENT_NODE || node->GetName() != "line" ||
-            !HasOnlyAttributes(node, {"x1", "y1", "x2", "y2"}) || node->GetChildren())
-            return Fail(error, "Unsupported SVG content or line attributes.");
-        Line line;
-        if (!ParseNumber(node->GetAttribute("x1"), line.start.x) ||
-            !ParseNumber(node->GetAttribute("y1"), line.start.y) ||
-            !ParseNumber(node->GetAttribute("x2"), line.end.x) ||
-            !ParseNumber(node->GetAttribute("y2"), line.end.y))
-            return Fail(error, "Invalid SVG line coordinates.");
-        document.lines.push_back(line);
+        if (node->GetType() != wxXML_ELEMENT_NODE || node->GetChildren())
+            return Fail(error, "Unsupported SVG content.");
+        if (node->GetName() == "line" && HasOnlyAttributes(node, {"x1", "y1", "x2", "y2"})) {
+            Line line;
+            if (!ParseNumber(node->GetAttribute("x1"), line.start.x) ||
+                !ParseNumber(node->GetAttribute("y1"), line.start.y) ||
+                !ParseNumber(node->GetAttribute("x2"), line.end.x) ||
+                !ParseNumber(node->GetAttribute("y2"), line.end.y))
+                return Fail(error, "Invalid SVG line coordinates.");
+            document.lines.push_back(line);
+        } else if (node->GetName() == "polyline" && HasOnlyAttributes(node, {"points", "fill"}) &&
+                   node->GetAttribute("fill") == "none") {
+            Polyline polyline;
+            if (!ParsePolylinePoints(node->GetAttribute("points"), polyline))
+                return Fail(error, "Invalid SVG polyline coordinates.");
+            document.polylines.push_back(std::move(polyline));
+        } else {
+            return Fail(error, "Unsupported SVG content or drawing attributes.");
+        }
     }
     out = std::move(document);
     return true;

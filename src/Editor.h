@@ -14,11 +14,13 @@ public:
     void UpdateInformation();
     vector2::DrawingState& State() { return state_; }
     bool SnapEnabled() const { return snapEnabled_; }
-    bool IsViewMode() const { return viewMode_; }
+    bool IsViewMode() const { return mode_ == Mode::View; }
+    bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    void SetViewMode(bool viewMode);
+    enum class Mode { View, Line, Polyline };
+    void SetMode(Mode mode);
     bool ConfirmDiscard();
     bool Save(bool saveAs);
     void OnNew(wxCommandEvent&);
@@ -41,7 +43,7 @@ private:
     wxStaticText* details_ = nullptr;
     wxString path_;
     bool snapEnabled_ = true;
-    bool viewMode_ = false;
+    Mode mode_ = Mode::Line;
     vector2::GridMode gridMode_ = vector2::GridMode::Visible;
 };
 
@@ -65,6 +67,7 @@ private:
     void StartPan(wxPoint position, bool leftButton);
     void EndPan(wxPoint position);
     void OnLeftDown(wxMouseEvent& event);
+    void OnLeftDoubleClick(wxMouseEvent& event);
     void OnLeftUp(wxMouseEvent& event);
     void OnMiddleDown(wxMouseEvent& event);
     void OnMiddleUp(wxMouseEvent& event);
