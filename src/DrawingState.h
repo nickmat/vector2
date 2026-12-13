@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace vector2 {
@@ -44,9 +43,9 @@ public:
         }
         if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
         history_.resize(cursor_);
-        Line line{*pendingPoint_, point};
-        history_.push_back(line);
-        document_.lines.push_back(line);
+        Element element{Line{*pendingPoint_, point}};
+        history_.push_back(element);
+        document_.elements.push_back(std::move(element));
         ++cursor_;
         pendingPoint_.reset();
         lastPoint_ = point;
@@ -66,9 +65,9 @@ public:
         if (pendingPolyline_.size() < 2) return false;
         if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
         history_.resize(cursor_);
-        Polyline polyline{std::move(pendingPolyline_)};
-        history_.push_back(polyline);
-        document_.polylines.push_back(std::move(polyline));
+        Element element{Polyline{std::move(pendingPolyline_)}};
+        history_.push_back(element);
+        document_.elements.push_back(std::move(element));
         ++cursor_;
         pendingPolyline_.clear();
         return true;
@@ -78,24 +77,21 @@ public:
         Cancel();
         if (CanUndo()) {
             --cursor_;
-            if (std::holds_alternative<Line>(history_[cursor_])) document_.lines.pop_back();
-            else document_.polylines.pop_back();
+            document_.elements.pop_back();
         }
     }
 
     void Redo() {
         Cancel();
         if (CanRedo()) {
-            const auto& edit = history_[cursor_];
-            if (const auto* line = std::get_if<Line>(&edit)) document_.lines.push_back(*line);
-            else document_.polylines.push_back(std::get<Polyline>(edit));
+            document_.elements.push_back(history_[cursor_]);
             ++cursor_;
         }
     }
 
 private:
     Document document_;
-    std::vector<std::variant<Line, Polyline>> history_;
+    std::vector<Element> history_;
     std::size_t cursor_ = 0;
     std::optional<std::size_t> savedCursor_ = 0;
     std::optional<Point> lastPoint_;

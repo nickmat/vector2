@@ -15,6 +15,18 @@ wxIMPLEMENT_APP_NO_MAIN(TestApp);
 
 namespace {
 int failures = 0;
+std::size_t Lines(MainFrame* frame) {
+    return vector2::CountOf<vector2::Line>(frame->State().GetDocument().elements);
+}
+std::size_t Polylines(MainFrame* frame) {
+    return vector2::CountOf<vector2::Polyline>(frame->State().GetDocument().elements);
+}
+const vector2::Polyline* LastPolyline(MainFrame* frame) {
+    const auto& elements = frame->State().GetDocument().elements;
+    for (auto it = elements.rbegin(); it != elements.rend(); ++it)
+        if (const auto* polyline = vector2::As<vector2::Polyline>(*it)) return polyline;
+    return nullptr;
+}
 void Check(bool condition, const char* message) {
     if (!condition) { std::cerr << "FAIL: " << message << '\n'; ++failures; }
 }
@@ -125,7 +137,7 @@ int main(int argc, char** argv) {
         Check(frame->IsViewMode() && !frame->IsPolylineMode(), "application starts in view mode");
         Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
         Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
-        Check(!frame->State().PendingPoint() && frame->State().GetDocument().lines.empty(), "initial click in view mode does not draw");
+        Check(!frame->State().PendingPoint() && Lines(frame) == 0, "initial click in view mode does not draw");
         wxCommandEvent startLine(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Draw", "Line"));
         frame->GetEventHandler()->ProcessEvent(startLine);
         Check(!frame->IsViewMode(), "line mode can be selected");
@@ -135,14 +147,14 @@ int main(int argc, char** argv) {
         Check(frame->State().PendingPoint().has_value(), "first click begins line");
         Mouse(canvas, wxEVT_MOTION, 500, 300);
         Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
-        Check(frame->State().GetDocument().lines.size() == 1, "second click commits line");
+        Check(Lines(frame) == 1, "second click commits line");
         Check(!frame->State().PendingPoint() && frame->State().LastPoint(), "last point retained after commit");
         wxCommandEvent undo(wxEVT_MENU, wxID_UNDO);
         frame->GetEventHandler()->ProcessEvent(undo);
-        Check(frame->State().GetDocument().lines.empty(), "undo through menu event");
+        Check(Lines(frame) == 0, "undo through menu event");
         wxCommandEvent redo(wxEVT_MENU, wxID_REDO);
         frame->GetEventHandler()->ProcessEvent(redo);
-        Check(frame->State().GetDocument().lines.size() == 1, "redo through menu event");
+        Check(Lines(frame) == 1, "redo through menu event");
         const double before = canvas->ZoomFactor();
         canvas->ZoomAtCentre(1.25);
         Check(canvas->ZoomFactor() > before, "zoom changes view scale");
@@ -166,16 +178,16 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
             Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
             Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
-            Check(frame->State().PendingPolyline().size() == 3 && frame->State().GetDocument().polylines.empty(), "clicks add preview vertices");
+            Check(frame->State().PendingPolyline().size() == 3 && Polylines(frame) == 0, "clicks add preview vertices");
             Mouse(canvas, wxEVT_LEFT_DCLICK, 501, 300);
             Mouse(canvas, wxEVT_LEFT_UP, 501, 300);
-            Check(frame->State().PendingPolyline().empty() && frame->State().GetDocument().polylines.size() == 1, "double click completes polyline");
-            if (!frame->State().GetDocument().polylines.empty())
-                Check(frame->State().GetDocument().polylines[0].points.size() == 3, "double click does not add duplicate or moved vertex");
+            Check(frame->State().PendingPolyline().empty() && Polylines(frame) == 1, "double click completes polyline");
+            if (LastPolyline(frame))
+                Check(LastPolyline(frame)->points.size() == 3, "double click does not add duplicate or moved vertex");
             frame->GetEventHandler()->ProcessEvent(undo);
-            Check(frame->State().GetDocument().polylines.empty() && frame->State().GetDocument().lines.size() == 1, "undo removes entire polyline only");
+            Check(Polylines(frame) == 0 && Lines(frame) == 1, "undo removes entire polyline only");
             frame->GetEventHandler()->ProcessEvent(redo);
-            Check(frame->State().GetDocument().polylines.size() == 1, "redo restores polyline");
+            Check(Polylines(frame) == 1, "redo restores polyline");
             wxCommandEvent snap(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
             snap.SetInt(0);
             frame->GetEventHandler()->ProcessEvent(snap);
@@ -188,15 +200,15 @@ int main(int argc, char** argv) {
             Check(canvas->Candidate() && canvas->Candidate()->x == start.x && canvas->Candidate()->y == start.y, "snap to current polyline start");
             Mouse(canvas, wxEVT_LEFT_DOWN, 322, 171);
             Mouse(canvas, wxEVT_LEFT_DCLICK, 322, 171);
-            Check(frame->State().GetDocument().polylines.size() == 2 &&
-                  frame->State().GetDocument().polylines.back().points.size() == 3 &&
-                  frame->State().GetDocument().polylines.back().points.back().x == start.x, "double click can close a polyline at its start");
+            Check(Polylines(frame) == 2 && LastPolyline(frame) &&
+                  LastPolyline(frame)->points.size() == 3 &&
+                  LastPolyline(frame)->points.back().x == start.x, "double click can close a polyline at its start");
             Mouse(canvas, wxEVT_MOTION, 322, 171);
             Check(canvas->Candidate() && canvas->Candidate()->x == start.x && canvas->Candidate()->y == start.y, "snap to completed polyline vertex");
             Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
             Mouse(canvas, wxEVT_LEFT_DOWN, 350, 220);
             canvas->GetEventHandler()->ProcessEvent(escape);
-            Check(frame->State().PendingPolyline().empty() && frame->State().GetDocument().polylines.size() == 2, "escape discards whole polyline preview");
+            Check(frame->State().PendingPolyline().empty() && Polylines(frame) == 2, "escape discards whole polyline preview");
             Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
             wxCommandEvent view(wxEVT_MENU, viewId);
             frame->GetEventHandler()->ProcessEvent(view);
@@ -211,7 +223,7 @@ int main(int argc, char** argv) {
             wxCommandEvent view(wxEVT_MENU, viewId);
             frame->GetEventHandler()->ProcessEvent(view);
             Check(frame->IsViewMode() && !frame->State().PendingPoint(), "view mode cancels unfinished line");
-            const auto count = frame->State().GetDocument().lines.size();
+            const auto count = Lines(frame);
             Mouse(canvas, wxEVT_MOTION, 400, 250);
             const auto beforePan = *canvas->Candidate();
             Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
@@ -219,7 +231,7 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_UP, 440, 290);
             Mouse(canvas, wxEVT_MOTION, 400, 250);
             Check(canvas->Candidate() && canvas->Candidate()->x < beforePan.x && canvas->Candidate()->y < beforePan.y, "view drag pans viewport");
-            Check(frame->State().GetDocument().lines.size() == count && !frame->State().PendingPoint(), "view drag never draws");
+            Check(Lines(frame) == count && !frame->State().PendingPoint(), "view drag never draws");
             wxCommandEvent line(wxEVT_MENU, lineId);
             frame->GetEventHandler()->ProcessEvent(line);
             Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);

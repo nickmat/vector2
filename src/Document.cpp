@@ -24,6 +24,32 @@ bool Fail(wxString& error, const wxString& message)
     return false;
 }
 
+constexpr int MaxGroupDepth = 64;
+
+bool IsFinite(const Point& point)
+{
+    return std::isfinite(point.x) && std::isfinite(point.y);
+}
+
+bool IsValidElement(const Element& element, int depth)
+{
+    if (const auto* line = As<Line>(element))
+        return IsFinite(line->start) && IsFinite(line->end);
+    if (const auto* polyline = As<Polyline>(element)) {
+        if (polyline->points.size() < 2) return false;
+        for (const auto& point : polyline->points) {
+            if (!IsFinite(point)) return false;
+        }
+        return true;
+    }
+    const auto& group = std::get<Group>(element.shape);
+    if (group.children.empty() || depth >= MaxGroupDepth) return false;
+    for (const auto& child : group.children) {
+        if (!IsValidElement(child, depth + 1)) return false;
+    }
+    return true;
+}
+
 bool IsValid(const Document& document)
 {
     if (!std::isfinite(document.pageWidthMm) || document.pageWidthMm <= 0 ||
@@ -38,16 +64,8 @@ bool IsValid(const Document& document)
         !std::isfinite(strokeWidth) || strokeWidth <= 0)
         return false;
 
-    for (const auto& line : document.lines) {
-        if (!std::isfinite(line.start.x) || !std::isfinite(line.start.y) ||
-            !std::isfinite(line.end.x) || !std::isfinite(line.end.y))
-            return false;
-    }
-    for (const auto& polyline : document.polylines) {
-        if (polyline.points.size() < 2) return false;
-        for (const auto& point : polyline.points) {
-            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
-        }
+    for (const auto& element : document.elements) {
+        if (!IsValidElement(element, 0)) return false;
     }
     return true;
 }
@@ -158,6 +176,74 @@ bool ParsePolylinePoints(const wxString& text, Polyline& polyline)
     return polyline.points.size() >= 2;
 }
 
+void AppendElement(wxXmlNode* parent, const Element& element)
+{
+    if (const auto* line = As<Line>(element)) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "line");
+        parent->AddChild(node);
+        node->AddAttribute("x1", FormatNumber(line->start.x));
+        node->AddAttribute("y1", FormatNumber(line->start.y));
+        node->AddAttribute("x2", FormatNumber(line->end.x));
+        node->AddAttribute("y2", FormatNumber(line->end.y));
+    } else if (const auto* polyline = As<Polyline>(element)) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "polyline");
+        parent->AddChild(node);
+        wxString points;
+        for (const auto& point : polyline->points) {
+            if (!points.empty()) points += " ";
+            points += FormatNumber(point.x) + "," + FormatNumber(point.y);
+        }
+        node->AddAttribute("points", points);
+        node->AddAttribute("fill", "none");
+    } else {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "g");
+        parent->AddChild(node);
+        for (const auto& child : std::get<Group>(element.shape).children)
+            AppendElement(node, child);
+    }
+}
+
+bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString& error, int depth)
+{
+    for (const wxXmlNode* node = parent->GetChildren(); node; node = node->GetNext()) {
+        if (IsWhitespaceNode(node))
+            continue;
+        if (node->GetType() != wxXML_ELEMENT_NODE)
+            return Fail(error, "Unsupported SVG content.");
+        if (node->GetName() == "g" && HasOnlyAttributes(node, {})) {
+            if (depth >= MaxGroupDepth)
+                return Fail(error, "SVG groups are nested too deeply.");
+            Group group;
+            if (!ParseElements(node, group.children, error, depth + 1))
+                return false;
+            if (group.children.empty())
+                return Fail(error, "Empty SVG groups are not supported.");
+            out.push_back(Element{std::move(group)});
+            continue;
+        }
+        if (node->GetChildren())
+            return Fail(error, "Unsupported SVG content.");
+        if (node->GetName() == "line" && HasOnlyAttributes(node, {"x1", "y1", "x2", "y2"})) {
+            Line line;
+            if (!ParseNumber(node->GetAttribute("x1"), line.start.x) ||
+                !ParseNumber(node->GetAttribute("y1"), line.start.y) ||
+                !ParseNumber(node->GetAttribute("x2"), line.end.x) ||
+                !ParseNumber(node->GetAttribute("y2"), line.end.y))
+                return Fail(error, "Invalid SVG line coordinates.");
+            out.push_back(Element{line});
+        } else if (node->GetName() == "polyline" && HasOnlyAttributes(node, {"points", "fill"}) &&
+                   node->GetAttribute("fill") == "none") {
+            Polyline polyline;
+            if (!ParsePolylinePoints(node->GetAttribute("points"), polyline))
+                return Fail(error, "Invalid SVG polyline coordinates.");
+            out.push_back(Element{std::move(polyline)});
+        } else {
+            return Fail(error, "Unsupported SVG content or drawing attributes.");
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool SaveSvg(const Document& document, const wxString& path, wxString& error)
@@ -180,25 +266,8 @@ bool SaveSvg(const Document& document, const wxString& path, wxString& error)
     root->AddAttribute("stroke", "black");
     root->AddAttribute("stroke-width", FormatNumber(document.drawingScale * 0.25));
 
-    for (const auto& line : document.lines) {
-        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "line");
-        root->AddChild(node);
-        node->AddAttribute("x1", FormatNumber(line.start.x));
-        node->AddAttribute("y1", FormatNumber(line.start.y));
-        node->AddAttribute("x2", FormatNumber(line.end.x));
-        node->AddAttribute("y2", FormatNumber(line.end.y));
-    }
-    for (const auto& polyline : document.polylines) {
-        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "polyline");
-        root->AddChild(node);
-        wxString points;
-        for (const auto& point : polyline.points) {
-            if (!points.empty()) points += " ";
-            points += FormatNumber(point.x) + "," + FormatNumber(point.y);
-        }
-        node->AddAttribute("points", points);
-        node->AddAttribute("fill", "none");
-    }
+    for (const auto& element : document.elements)
+        AppendElement(root, element);
 
     wxTempFileOutputStream stream(path);
     if (!stream.IsOk())
@@ -254,29 +323,8 @@ bool LoadSvg(const wxString& path, Document& out, wxString& error)
         viewBox[3] != document.pageHeightMm * document.drawingScale)
         return Fail(error, "Invalid SVG dimensions, scale, or viewBox.");
 
-    for (const wxXmlNode* node = root->GetChildren(); node; node = node->GetNext()) {
-        if (IsWhitespaceNode(node))
-            continue;
-        if (node->GetType() != wxXML_ELEMENT_NODE || node->GetChildren())
-            return Fail(error, "Unsupported SVG content.");
-        if (node->GetName() == "line" && HasOnlyAttributes(node, {"x1", "y1", "x2", "y2"})) {
-            Line line;
-            if (!ParseNumber(node->GetAttribute("x1"), line.start.x) ||
-                !ParseNumber(node->GetAttribute("y1"), line.start.y) ||
-                !ParseNumber(node->GetAttribute("x2"), line.end.x) ||
-                !ParseNumber(node->GetAttribute("y2"), line.end.y))
-                return Fail(error, "Invalid SVG line coordinates.");
-            document.lines.push_back(line);
-        } else if (node->GetName() == "polyline" && HasOnlyAttributes(node, {"points", "fill"}) &&
-                   node->GetAttribute("fill") == "none") {
-            Polyline polyline;
-            if (!ParsePolylinePoints(node->GetAttribute("points"), polyline))
-                return Fail(error, "Invalid SVG polyline coordinates.");
-            document.polylines.push_back(std::move(polyline));
-        } else {
-            return Fail(error, "Unsupported SVG content or drawing attributes.");
-        }
-    }
+    if (!ParseElements(root, document.elements, error, 0))
+        return false;
     out = std::move(document);
     return true;
 }

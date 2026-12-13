@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -341,12 +342,8 @@ vector2::Point DrawingCanvas::Snap(vector2::Point point) const {
         double distance = std::hypot(point.x - p.x, point.y - p.y);
         if (distance < best) { best = distance; endpoint = p; }
     };
-    for (const auto& line : frame_->State().GetDocument().lines) {
-        consider(line.start);
-        consider(line.end);
-    }
-    for (const auto& polyline : frame_->State().GetDocument().polylines)
-        for (const auto& p : polyline.points) consider(p);
+    for (const auto& element : frame_->State().GetDocument().elements)
+        vector2::ForEachPoint(element, consider);
     for (const auto& p : frame_->State().PendingPolyline()) consider(p);
     if (endpoint) return *endpoint;
     return {std::round(point.x / vector2::GridSpacing) * vector2::GridSpacing,
@@ -413,12 +410,7 @@ void DrawingCanvas::UpdateScrollbars() {
         minY = std::min(minY, point.y);
         maxY = std::max(maxY, point.y);
     };
-    for (const auto& line : document.lines) {
-        include(line.start);
-        include(line.end);
-    }
-    for (const auto& polyline : document.polylines)
-        for (const auto& point : polyline.points) include(point);
+    for (const auto& element : document.elements) vector2::ForEachPoint(element, include);
     for (const auto& point : frame_->State().PendingPolyline()) include(point);
     auto update = [this](int orientation, int pixels, double offset, double low, double high, ScrollAxis& axis) {
         constexpr double limit = 1e100;
@@ -457,7 +449,6 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     wxGraphicsPenInfo linePen(*wxBLACK);
     linePen.Width(std::max(1.0, 0.25 * doc.drawingScale * pixelsPerUnit_));
     gc->SetPen(gc->CreatePen(linePen));
-    for (const auto& line : doc.lines) gc->StrokeLine(x(line.start.x), y(line.start.y), x(line.end.x), y(line.end.y));
     auto strokePolyline = [&](const std::vector<vector2::Point>& points) {
         if (points.size() < 2) return;
         auto path = gc->CreatePath();
@@ -465,7 +456,15 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         for (size_t i = 1; i < points.size(); ++i) path.AddLineToPoint(x(points[i].x), y(points[i].y));
         gc->StrokePath(path);
     };
-    for (const auto& polyline : doc.polylines) strokePolyline(polyline.points);
+    std::function<void(const vector2::Element&)> drawElement = [&](const vector2::Element& element) {
+        if (const auto* line = vector2::As<vector2::Line>(element))
+            gc->StrokeLine(x(line->start.x), y(line->start.y), x(line->end.x), y(line->end.y));
+        else if (const auto* polyline = vector2::As<vector2::Polyline>(element))
+            strokePolyline(polyline->points);
+        else
+            for (const auto& child : std::get<vector2::Group>(element.shape).children) drawElement(child);
+    };
+    for (const auto& element : doc.elements) drawElement(element);
     const auto& pending = frame_->State().PendingPolyline();
     if (!pending.empty()) {
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
