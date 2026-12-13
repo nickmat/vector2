@@ -122,6 +122,13 @@ int main(int argc, char** argv) {
             frame->GetEventHandler()->ProcessEvent(snapEvent);
         }
         canvas->FitPage();
+        Check(frame->IsViewMode() && !frame->IsPolylineMode(), "application starts in view mode");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
+        Check(!frame->State().PendingPoint() && frame->State().GetDocument().lines.empty(), "initial click in view mode does not draw");
+        wxCommandEvent startLine(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Draw", "Line"));
+        frame->GetEventHandler()->ProcessEvent(startLine);
+        Check(!frame->IsViewMode(), "line mode can be selected");
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate().has_value(), "mouse position produces candidate");
         Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);

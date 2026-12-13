@@ -6,6 +6,7 @@ The application icon is derived from `vector.gif`: `assets/vector.ico` provides 
 
 ## Using the application
 
+- Drawing modes (View, Line, Polyline) are on the tool palette at the left; the top toolbar holds file, undo/redo, snap and zoom actions. Hover over an icon for its name.
 - Select **Line** (L), click to set its start point, move the mouse to preview, and click to set its end.
 - Select **Polyline** (P), click to set the start and subsequent points, and double-click to set the final point and finish. A polyline needs at least two distinct consecutive points; double-clicking the last point already placed also finishes it. Press Escape to cancel the entire unfinished element. Unfinished elements are previews and are not saved.
 - The red cross marks the last confirmed point. It stays in drawing coordinates as the view changes. Drawing outside the page is allowed, but SVG viewers may clip it at the page edge.

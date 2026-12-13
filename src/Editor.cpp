@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include <wx/artprov.h>
+#include <wx/dcmemory.h>
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/filename.h>
@@ -32,6 +33,39 @@ constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
+
+enum class ToolIcon { Line, Polyline };
+
+wxBitmap MakeToolIcon(ToolIcon icon, int size) {
+    const wxColour background(255, 0, 255);
+    wxBitmap bitmap(size, size);
+    {
+        wxMemoryDC dc(bitmap);
+        dc.SetBackground(wxBrush(background));
+        dc.Clear();
+        dc.SetPen(wxPen(*wxBLACK, std::max(1, size / 12)));
+        dc.SetBrush(*wxBLACK_BRUSH);
+        const int m = size / 5, hi = size - m - 1;
+        const int dot = std::max(2, size / 6);
+        wxPoint points[4];
+        int count = 0;
+        if (icon == ToolIcon::Line) {
+            points[count++] = wxPoint(m, hi);
+            points[count++] = wxPoint(hi, m);
+        } else {
+            points[count++] = wxPoint(m, hi);
+            points[count++] = wxPoint(size * 2 / 5, size * 2 / 5);
+            points[count++] = wxPoint(size * 3 / 5, size * 3 / 5);
+            points[count++] = wxPoint(hi, m);
+        }
+        dc.DrawLines(count, points);
+        for (int i = 0; i < count; ++i)
+            dc.DrawRectangle(points[i].x - dot / 2, points[i].y - dot / 2, dot, dot);
+        dc.SelectObject(wxNullBitmap);
+    }
+    bitmap.SetMask(new wxMask(bitmap, background));
+    return bitmap;
+}
 }
 
 MainFrame::MainFrame()
@@ -82,7 +116,7 @@ MainFrame::MainFrame()
     menus->Append(help, "&Help");
     SetMenuBar(menus);
 
-    auto* toolbar = CreateToolBar(wxTB_HORIZONTAL | wxTB_TEXT);
+    auto* toolbar = CreateToolBar(wxTB_HORIZONTAL);
     toolbar->AddTool(wxID_NEW, "New", wxArtProvider::GetBitmap(wxART_NEW, wxART_TOOLBAR), "New drawing");
     toolbar->AddTool(wxID_OPEN, "Open", wxArtProvider::GetBitmap(wxART_FILE_OPEN, wxART_TOOLBAR), "Open SVG");
     toolbar->AddTool(wxID_SAVE, "Save", wxArtProvider::GetBitmap(wxART_FILE_SAVE, wxART_TOOLBAR), "Save SVG");
@@ -90,20 +124,33 @@ MainFrame::MainFrame()
     toolbar->AddTool(wxID_UNDO, "Undo", wxArtProvider::GetBitmap(wxART_UNDO, wxART_TOOLBAR), "Undo");
     toolbar->AddTool(wxID_REDO, "Redo", wxArtProvider::GetBitmap(wxART_REDO, wxART_TOOLBAR), "Redo");
     toolbar->AddSeparator();
-    toolbar->AddCheckTool(ID_ViewMode, "View", wxArtProvider::GetBitmap(wxART_FIND, wxART_TOOLBAR), wxNullBitmap, "View mode (V): drag to pan");
-    toolbar->AddCheckTool(ID_Line, "Line", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), wxNullBitmap, "Line mode (L)");
-    toolbar->AddCheckTool(ID_Polyline, "Polyline", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), wxNullBitmap, "Polyline mode (P)");
     toolbar->AddCheckTool(ID_Snap, "Snap", wxArtProvider::GetBitmap(wxART_TICK_MARK, wxART_TOOLBAR), wxNullBitmap, "Toggle grid and endpoint snap");
     toolbar->AddTool(ID_ZoomIn, "Zoom in", wxArtProvider::GetBitmap(wxART_PLUS, wxART_TOOLBAR), "Zoom in");
     toolbar->AddTool(ID_ZoomOut, "Zoom out", wxArtProvider::GetBitmap(wxART_MINUS, wxART_TOOLBAR), "Zoom out");
     toolbar->AddTool(ID_Fit, "Fit page", wxArtProvider::GetBitmap(wxART_NORMAL_FILE, wxART_TOOLBAR), "Fit page");
     toolbar->Realize();
     toolbar->ToggleTool(ID_Snap, true);
-    toolbar->ToggleTool(ID_Line, true);
+
+    int iconSize = wxArtProvider::GetSizeHint(wxART_TOOLBAR, this).x;
+    if (iconSize <= 0) iconSize = FromDIP(24);
+    palette_ = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+        wxTB_VERTICAL | wxTB_FLAT);
+    palette_->AddCheckTool(ID_ViewMode, "View", wxArtProvider::GetBitmap(wxART_FIND, wxART_TOOLBAR),
+        wxNullBitmap, "View mode (V): drag to pan");
+    palette_->AddSeparator();
+    palette_->AddCheckTool(ID_Line, "Line", MakeToolIcon(ToolIcon::Line, iconSize),
+        wxNullBitmap, "Line (L)");
+    palette_->AddCheckTool(ID_Polyline, "Polyline", MakeToolIcon(ToolIcon::Polyline, iconSize),
+        wxNullBitmap, "Polyline (P)");
+    palette_->Realize();
+    palette_->ToggleTool(ID_ViewMode, true);
 
     auto* root = new wxBoxSizer(wxVERTICAL);
     canvas_ = new DrawingCanvas(this);
-    root->Add(canvas_, 1, wxEXPAND);
+    auto* work = new wxBoxSizer(wxHORIZONTAL);
+    work->Add(palette_, 0, wxEXPAND);
+    work->Add(canvas_, 1, wxEXPAND);
+    root->Add(work, 1, wxEXPAND);
     auto* info = new wxPanel(this);
     auto* infoSizer = new wxBoxSizer(wxVERTICAL);
     instruction_ = new wxStaticText(info, wxID_ANY, "");
@@ -150,9 +197,9 @@ void MainFrame::SetMode(Mode mode) {
         state_.Cancel();
         mode_ = mode;
     }
-    GetToolBar()->ToggleTool(ID_ViewMode, mode_ == Mode::View);
-    GetToolBar()->ToggleTool(ID_Line, mode_ == Mode::Line);
-    GetToolBar()->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
+    palette_->ToggleTool(ID_ViewMode, mode_ == Mode::View);
+    palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
+    palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();
@@ -258,7 +305,7 @@ void MainFrame::OnAbout(wxCommandEvent&) {
 DrawingCanvas::DrawingCanvas(MainFrame* frame)
     : wxPanel(frame, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHSCROLL | wxVSCROLL | wxALWAYS_SHOW_SB), frame_(frame) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
-    SetCursor(wxCursor(wxCURSOR_CROSS));
+    SetCursor(wxCursor(wxCURSOR_HAND));
     Bind(wxEVT_PAINT, &DrawingCanvas::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &DrawingCanvas::OnLeftDown, this);
     Bind(wxEVT_LEFT_DCLICK, &DrawingCanvas::OnLeftDoubleClick, this);

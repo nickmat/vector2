@@ -7,6 +7,7 @@
 #include <optional>
 
 class DrawingCanvas;
+class wxToolBar;
 
 class MainFrame : public wxFrame {
 public:
@@ -39,11 +40,12 @@ private:
 
     vector2::DrawingState state_;
     DrawingCanvas* canvas_ = nullptr;
+    wxToolBar* palette_ = nullptr;
     wxStaticText* instruction_ = nullptr;
     wxStaticText* details_ = nullptr;
     wxString path_;
     bool snapEnabled_ = true;
-    Mode mode_ = Mode::Line;
+    Mode mode_ = Mode::View;
     vector2::GridMode gridMode_ = vector2::GridMode::Visible;
 };
 
