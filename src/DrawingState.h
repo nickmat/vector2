@@ -2,6 +2,7 @@
 
 #include "Document.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <optional>
@@ -9,6 +10,9 @@
 #include <vector>
 
 namespace vector2 {
+
+enum class MoveStage { BoxFirst, BoxSecond, From, To };
+enum class MoveResult { Accepted, Rejected, EmptySelection, Done };
 
 class DrawingState {
 public:
@@ -20,20 +24,189 @@ public:
     bool CanRedo() const { return cursor_ < history_.size(); }
     bool IsModified() const { return !savedCursor_ || *savedCursor_ != cursor_; }
 
+    std::size_t ActiveLayer() const { return activeLayer_; }
+    // The layer that the next element, or the element being drawn, belongs to.
+    std::size_t DrawingLayer() const { return Drawing() ? pendingLayer_ : activeLayer_; }
+    bool DrawingLayerHidden() const { return !document_.layers[DrawingLayer()].visible; }
+
     void Reset(Document document = {}) {
         document_ = std::move(document);
         history_.clear();
         cursor_ = 0;
         savedCursor_ = 0;
+        activeLayer_ = 0;
         lastPoint_.reset();
         Cancel();
     }
 
     void MarkSaved() { savedCursor_ = cursor_; }
-    void Cancel() { pendingPoint_.reset(); pendingPolyline_.clear(); }
+    void Cancel() { pendingPoint_.reset(); pendingPolyline_.clear(); ResetMove(); }
+
+    MoveStage GetMoveStage() const {
+        if (!boxStart_) return MoveStage::BoxFirst;
+        if (!boxEnd_) return MoveStage::BoxSecond;
+        return moveFrom_ ? MoveStage::To : MoveStage::From;
+    }
+    const std::optional<Point>& BoxStart() const { return boxStart_; }
+    const std::optional<Point>& BoxEnd() const { return boxEnd_; }
+    const std::optional<Point>& MoveFrom() const { return moveFrom_; }
+
+    // Selection box: dragging right selects whole elements, dragging left selects every point inside.
+    // The selection is fixed when the box is completed, so later visibility changes don't alter it.
+    MoveResult MoveClick(Point p) {
+        switch (GetMoveStage()) {
+        case MoveStage::BoxFirst:
+            boxStart_ = p;
+            lastPoint_ = p;
+            return MoveResult::Accepted;
+        case MoveStage::BoxSecond:
+            if (std::abs(p.x - boxStart_->x) < 1e-9 || std::abs(p.y - boxStart_->y) < 1e-9)
+                return MoveResult::Rejected;
+            boxEnd_ = p;
+            lastPoint_ = p;
+            selected_ = ComputeSelection(*boxStart_, p);
+            if (selected_.empty()) {
+                ResetMove();
+                return MoveResult::EmptySelection;
+            }
+            return MoveResult::Accepted;
+        case MoveStage::From:
+            moveFrom_ = p;
+            lastPoint_ = p;
+            return MoveResult::Accepted;
+        case MoveStage::To: {
+            const Point delta{p.x - moveFrom_->x, p.y - moveFrom_->y};
+            if (std::hypot(delta.x, delta.y) < 1e-9) return MoveResult::Rejected;
+            Edit edit{Edit::Kind::MovePoints};
+            edit.indices = selected_;
+            std::size_t k = 0;
+            ForEachDocPoint(document_, [&](std::size_t i, const Point& point) {
+                if (k < selected_.size() && selected_[k] == i) {
+                    edit.before.push_back(point);
+                    edit.after.push_back({point.x + delta.x, point.y + delta.y});
+                    ++k;
+                }
+            });
+            lastPoint_ = p;
+            Push(std::move(edit));
+            return MoveResult::Done;
+        }
+        }
+        return MoveResult::Rejected;
+    }
+
+    std::vector<Point> SelectedPoints() const {
+        std::vector<Point> points;
+        std::size_t k = 0;
+        ForEachDocPoint(document_, [&](std::size_t i, const Point& point) {
+            if (k < selected_.size() && selected_[k] == i) {
+                points.push_back(point);
+                ++k;
+            }
+        });
+        return points;
+    }
+
+    // Copies of the visible elements that contain selected points, shown as they would look after the move.
+    std::vector<Element> MovedPreview(Point delta) const {
+        std::vector<Element> result;
+        std::size_t i = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const std::size_t first = i;
+                std::size_t count = 0;
+                ForEachPoint(element, [&](const Point&) { ++count; });
+                i += count;
+                if (!layer.visible) continue;
+                const auto low = std::lower_bound(selected_.begin(), selected_.end(), first);
+                if (low == selected_.end() || *low >= first + count) continue;
+                Element copy = element;
+                std::size_t j = first;
+                ForEachPoint(copy, [&](Point& point) {
+                    if (std::binary_search(selected_.begin(), selected_.end(), j)) {
+                        point.x += delta.x;
+                        point.y += delta.y;
+                    }
+                    ++j;
+                });
+                result.push_back(std::move(copy));
+            }
+        }
+        return result;
+    }
+
+    // Active layer and visibility are view state: not undoable and not a modification.
+    bool SetActiveLayer(std::size_t index) {
+        if (index >= document_.layers.size()) return false;
+        activeLayer_ = index;
+        return true;
+    }
+
+    bool SetLayerVisible(std::size_t index, bool visible) {
+        if (index >= document_.layers.size()) return false;
+        document_.layers[index].visible = visible;
+        return true;
+    }
+
+    bool NameInUse(const wxString& name, std::optional<std::size_t> except = {}) const {
+        for (std::size_t i = 0; i < document_.layers.size(); ++i)
+            if (i != except && document_.layers[i].name == name) return true;
+        return false;
+    }
+
+    wxString NextLayerName() const {
+        for (int n = 1;; ++n) {
+            wxString name = wxString::Format("Layer %d", n);
+            if (!NameInUse(name)) return name;
+        }
+    }
+
+    // Layer edits are undoable and discard any unfinished element.
+    bool AddLayer(const wxString& name) {
+        if (name.empty() || NameInUse(name)) return false;
+        Edit edit{Edit::Kind::AddLayer};
+        edit.layer = document_.layers.size();
+        edit.saved = Layer{name, true, {}};
+        Push(std::move(edit));
+        activeLayer_ = document_.layers.size() - 1;
+        return true;
+    }
+
+    bool RemoveLayer(std::size_t index) {
+        if (index >= document_.layers.size() || document_.layers.size() < 2) return false;
+        Edit edit{Edit::Kind::RemoveLayer};
+        edit.layer = index;
+        edit.saved = document_.layers[index];
+        Push(std::move(edit));
+        return true;
+    }
+
+    bool RenameLayer(std::size_t index, const wxString& name) {
+        if (index >= document_.layers.size() || name.empty() || NameInUse(name, index)) return false;
+        if (document_.layers[index].name == name) return true;
+        Edit edit{Edit::Kind::RenameLayer};
+        edit.layer = index;
+        edit.oldName = document_.layers[index].name;
+        edit.newName = name;
+        Push(std::move(edit));
+        return true;
+    }
+
+    bool MoveLayer(std::size_t from, std::size_t to) {
+        const auto count = document_.layers.size();
+        if (from >= count || to >= count) return false;
+        if (from == to) return true;
+        Edit edit{Edit::Kind::MoveLayer};
+        edit.layer = from;
+        edit.target = to;
+        Push(std::move(edit));
+        return true;
+    }
 
     bool ConfirmPoint(Point point) {
         if (!pendingPoint_) {
+            if (DrawingLayerHidden()) return false;
+            pendingLayer_ = activeLayer_;
             pendingPoint_ = point;
             lastPoint_ = point;
             return true;
@@ -41,62 +214,194 @@ public:
         if (std::hypot(point.x - pendingPoint_->x, point.y - pendingPoint_->y) < 1e-9) {
             return false;
         }
-        if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
-        history_.resize(cursor_);
-        Element element{Line{*pendingPoint_, point}};
-        history_.push_back(element);
-        document_.elements.push_back(std::move(element));
-        ++cursor_;
-        pendingPoint_.reset();
+        if (DrawingLayerHidden()) return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{Line{*pendingPoint_, point}};
         lastPoint_ = point;
+        Push(std::move(edit), false);
         return true;
     }
 
     bool ConfirmPolylinePoint(Point point) {
-        if (!pendingPolyline_.empty() &&
-            std::hypot(point.x - pendingPolyline_.back().x, point.y - pendingPolyline_.back().y) < 1e-9)
+        if (pendingPolyline_.empty()) {
+            if (DrawingLayerHidden()) return false;
+            pendingLayer_ = activeLayer_;
+        } else if (std::hypot(point.x - pendingPolyline_.back().x, point.y - pendingPolyline_.back().y) < 1e-9) {
             return false;
+        }
         pendingPolyline_.push_back(point);
         lastPoint_ = point;
         return true;
     }
 
     bool FinishPolyline() {
-        if (pendingPolyline_.size() < 2) return false;
-        if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
-        history_.resize(cursor_);
-        Element element{Polyline{std::move(pendingPolyline_)}};
-        history_.push_back(element);
-        document_.elements.push_back(std::move(element));
-        ++cursor_;
-        pendingPolyline_.clear();
+        if (pendingPolyline_.size() < 2 || DrawingLayerHidden()) return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{Polyline{std::move(pendingPolyline_)}};
+        Push(std::move(edit), false);
         return true;
     }
 
-    void Undo() {
+    // Undo and Redo return true when the change was to a hidden layer.
+    bool Undo() {
         Cancel();
-        if (CanUndo()) {
-            --cursor_;
-            document_.elements.pop_back();
-        }
+        if (!CanUndo()) return false;
+        --cursor_;
+        return Revert(history_[cursor_]);
     }
 
-    void Redo() {
+    bool Redo() {
         Cancel();
-        if (CanRedo()) {
-            document_.elements.push_back(history_[cursor_]);
-            ++cursor_;
-        }
+        if (!CanRedo()) return false;
+        const bool hidden = Apply(history_[cursor_]);
+        ++cursor_;
+        return hidden;
     }
 
 private:
+    struct Edit {
+        enum class Kind { AddElement, AddLayer, RemoveLayer, RenameLayer, MoveLayer, MovePoints };
+        Kind kind;
+        std::size_t layer = 0;   // layer index (move: source)
+        std::size_t target = 0;  // move: destination
+        Element element;
+        Layer saved;
+        wxString oldName;
+        wxString newName;
+        std::vector<std::size_t> indices;  // MovePoints: document-wide point indices, ascending
+        std::vector<Point> before;
+        std::vector<Point> after;
+    };
+
+    template <class D, class F>
+    static void ForEachDocPoint(D& document, F&& visit) {
+        std::size_t i = 0;
+        for (auto& layer : document.layers) {
+            for (auto& element : layer.elements)
+                ForEachPoint(element, [&](auto& point) { visit(i++, point); });
+        }
+    }
+
+    void ResetMove() {
+        boxStart_.reset();
+        boxEnd_.reset();
+        moveFrom_.reset();
+        selected_.clear();
+    }
+
+    std::vector<std::size_t> ComputeSelection(Point a, Point b) const {
+        const bool crossing = b.x < a.x;
+        const double minX = std::min(a.x, b.x), maxX = std::max(a.x, b.x);
+        const double minY = std::min(a.y, b.y), maxY = std::max(a.y, b.y);
+        std::vector<std::size_t> selected;
+        std::size_t i = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const std::size_t first = i;
+                std::vector<bool> inside;
+                ForEachPoint(element, [&](const Point& p) {
+                    inside.push_back(p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
+                    ++i;
+                });
+                if (!layer.visible) continue;
+                const bool all = std::all_of(inside.begin(), inside.end(), [](bool in) { return in; });
+                for (std::size_t k = 0; k < inside.size(); ++k) {
+                    if (crossing ? inside[k] : all) selected.push_back(first + k);
+                }
+            }
+        }
+        return selected;
+    }
+
+    void SetPoints(const Edit& edit, bool forward) {
+        const auto& values = forward ? edit.after : edit.before;
+        std::size_t k = 0;
+        ForEachDocPoint(document_, [&](std::size_t i, Point& point) {
+            if (k < edit.indices.size() && edit.indices[k] == i) point = values[k++];
+        });
+    }
+
+    bool Drawing() const { return pendingPoint_ || !pendingPolyline_.empty(); }
+
+    static std::size_t Remap(std::size_t index, std::size_t from, std::size_t to) {
+        if (index == from) return to;
+        if (from < to && index > from && index <= to) return index - 1;
+        if (from > to && index >= to && index < from) return index + 1;
+        return index;
+    }
+
+    void InsertLayer(std::size_t index, const Layer& layer) {
+        document_.layers.insert(document_.layers.begin() + index, layer);
+        if (activeLayer_ >= index) ++activeLayer_;
+    }
+
+    void EraseLayer(std::size_t index) {
+        document_.layers.erase(document_.layers.begin() + index);
+        if (activeLayer_ > index) --activeLayer_;
+        activeLayer_ = std::min(activeLayer_, document_.layers.size() - 1);
+    }
+
+    void MoveLayerRaw(std::size_t from, std::size_t to) {
+        Layer layer = std::move(document_.layers[from]);
+        document_.layers.erase(document_.layers.begin() + from);
+        document_.layers.insert(document_.layers.begin() + to, std::move(layer));
+        activeLayer_ = Remap(activeLayer_, from, to);
+    }
+
+    bool Apply(const Edit& edit) {
+        Cancel();
+        switch (edit.kind) {
+        case Edit::Kind::AddElement:
+            document_.layers[edit.layer].elements.push_back(edit.element);
+            return !document_.layers[edit.layer].visible;
+        case Edit::Kind::AddLayer: InsertLayer(edit.layer, edit.saved); break;
+        case Edit::Kind::RemoveLayer: EraseLayer(edit.layer); break;
+        case Edit::Kind::RenameLayer: document_.layers[edit.layer].name = edit.newName; break;
+        case Edit::Kind::MoveLayer: MoveLayerRaw(edit.layer, edit.target); break;
+        case Edit::Kind::MovePoints: SetPoints(edit, true); break;
+        }
+        return false;
+    }
+
+    bool Revert(const Edit& edit) {
+        Cancel();
+        switch (edit.kind) {
+        case Edit::Kind::AddElement:
+            document_.layers[edit.layer].elements.pop_back();
+            return !document_.layers[edit.layer].visible;
+        case Edit::Kind::AddLayer: EraseLayer(edit.layer); break;
+        case Edit::Kind::RemoveLayer: InsertLayer(edit.layer, edit.saved); break;
+        case Edit::Kind::RenameLayer: document_.layers[edit.layer].name = edit.oldName; break;
+        case Edit::Kind::MoveLayer: MoveLayerRaw(edit.target, edit.layer); break;
+        case Edit::Kind::MovePoints: SetPoints(edit, false); break;
+        }
+        return false;
+    }
+
+    void Push(Edit edit, bool cancel = true) {
+        if (cancel) Cancel();
+        if (savedCursor_ && *savedCursor_ > cursor_) savedCursor_.reset();
+        history_.resize(cursor_);
+        Apply(edit);
+        history_.push_back(std::move(edit));
+        ++cursor_;
+    }
+
     Document document_;
-    std::vector<Element> history_;
+    std::vector<Edit> history_;
     std::size_t cursor_ = 0;
     std::optional<std::size_t> savedCursor_ = 0;
+    std::size_t activeLayer_ = 0;
+    std::size_t pendingLayer_ = 0;
     std::optional<Point> lastPoint_;
     std::optional<Point> pendingPoint_;
     std::vector<Point> pendingPolyline_;
+    std::optional<Point> boxStart_;
+    std::optional<Point> boxEnd_;
+    std::optional<Point> moveFrom_;
+    std::vector<std::size_t> selected_;
 };
 
 }

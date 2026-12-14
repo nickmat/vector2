@@ -8,19 +8,32 @@
 
 class DrawingCanvas;
 class wxToolBar;
+class wxCheckListBox;
 
 class MainFrame : public wxFrame {
 public:
     MainFrame();
     void UpdateInformation();
+    // A short message shown in place of the instruction until the next action; empty clears it.
+    void SetNotice(const wxString& notice) { notice_ = notice; UpdateInformation(); }
+    void RefreshLayerList();
+    void LayerChanged();
+    void OnLayerNew();
+    void OnLayerRename();
+    void OnLayerDelete();
+    void OnLayerMove(bool up);
+    void OnLayerVisibility(int row);
+    void OnLayerSelected();
+    void OnShowAllLayers();
     vector2::DrawingState& State() { return state_; }
     bool SnapEnabled() const { return snapEnabled_; }
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
+    bool IsMoveMode() const { return mode_ == Mode::Move; }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline };
+    enum class Mode { View, Line, Polyline, Move };
     void SetMode(Mode mode);
     bool ConfirmDiscard();
     bool Save(bool saveAs);
@@ -41,6 +54,8 @@ private:
     vector2::DrawingState state_;
     DrawingCanvas* canvas_ = nullptr;
     wxToolBar* palette_ = nullptr;
+    wxCheckListBox* layerList_ = nullptr;
+    wxString notice_;
     wxStaticText* instruction_ = nullptr;
     wxStaticText* details_ = nullptr;
     wxString path_;
@@ -56,6 +71,7 @@ public:
     void Zoom(double factor, wxPoint anchor);
     void ZoomAtCentre(double factor);
     void ResetInteraction();
+    void StopSelectionDrag();
     void RefreshCandidate();
     void UpdateScrollbars();
     const std::optional<vector2::Point>& Candidate() const { return candidate_; }
@@ -92,6 +108,9 @@ private:
     double offsetY_ = 40;
     bool panning_ = false;
     bool panWithLeft_ = false;
+    bool selectionPress_ = false;
+    bool selectionDragged_ = false;
+    wxPoint selectionPressPosition_;
     bool trackingScrollbar_ = false;
     ScrollAxis horizontal_;
     ScrollAxis vertical_;

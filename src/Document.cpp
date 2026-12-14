@@ -64,8 +64,16 @@ bool IsValid(const Document& document)
         !std::isfinite(strokeWidth) || strokeWidth <= 0)
         return false;
 
-    for (const auto& element : document.elements) {
-        if (!IsValidElement(element, 0)) return false;
+    if (document.layers.empty()) return false;
+    for (std::size_t i = 0; i < document.layers.size(); ++i) {
+        const auto& layer = document.layers[i];
+        if (layer.name.empty()) return false;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (document.layers[j].name == layer.name) return false;
+        }
+        for (const auto& element : layer.elements) {
+            if (!IsValidElement(element, 0)) return false;
+        }
     }
     return true;
 }
@@ -244,6 +252,35 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
     return true;
 }
 
+bool ParseLayers(const wxXmlNode* root, std::vector<Layer>& out, wxString& error)
+{
+    for (const wxXmlNode* node = root->GetChildren(); node; node = node->GetNext()) {
+        if (IsWhitespaceNode(node))
+            continue;
+        const bool hidden = node->GetType() == wxXML_ELEMENT_NODE && node->GetName() == "g" &&
+                            HasOnlyAttributes(node, {"v2:layer", "display"}) &&
+                            node->GetAttribute("display") == "none";
+        if (node->GetType() != wxXML_ELEMENT_NODE || node->GetName() != "g" ||
+            !(hidden || HasOnlyAttributes(node, {"v2:layer"})))
+            return Fail(error, "Expected layers (<g v2:layer=\"...\">) in the SVG.");
+        Layer layer;
+        layer.name = node->GetAttribute("v2:layer");
+        layer.visible = !hidden;
+        if (layer.name.empty())
+            return Fail(error, "SVG layers must have a name.");
+        for (const auto& existing : out) {
+            if (existing.name == layer.name)
+                return Fail(error, "SVG layer names must be unique.");
+        }
+        if (!ParseElements(node, layer.elements, error, 0))
+            return false;
+        out.push_back(std::move(layer));
+    }
+    if (out.empty())
+        return Fail(error, "The SVG contains no layers.");
+    return true;
+}
+
 } // namespace
 
 bool SaveSvg(const Document& document, const wxString& path, wxString& error)
@@ -266,8 +303,14 @@ bool SaveSvg(const Document& document, const wxString& path, wxString& error)
     root->AddAttribute("stroke", "black");
     root->AddAttribute("stroke-width", FormatNumber(document.drawingScale * 0.25));
 
-    for (const auto& element : document.elements)
-        AppendElement(root, element);
+    for (const auto& layer : document.layers) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "g");
+        root->AddChild(node);
+        node->AddAttribute("v2:layer", layer.name);
+        if (!layer.visible) node->AddAttribute("display", "none");
+        for (const auto& element : layer.elements)
+            AppendElement(node, element);
+    }
 
     wxTempFileOutputStream stream(path);
     if (!stream.IsOk())
@@ -323,7 +366,8 @@ bool LoadSvg(const wxString& path, Document& out, wxString& error)
         viewBox[3] != document.pageHeightMm * document.drawingScale)
         return Fail(error, "Invalid SVG dimensions, scale, or viewBox.");
 
-    if (!ParseElements(root, document.elements, error, 0))
+    document.layers.clear();
+    if (!ParseLayers(root, document.layers, error))
         return false;
     out = std::move(document);
     return true;

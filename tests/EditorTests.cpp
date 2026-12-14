@@ -16,13 +16,13 @@ wxIMPLEMENT_APP_NO_MAIN(TestApp);
 namespace {
 int failures = 0;
 std::size_t Lines(MainFrame* frame) {
-    return vector2::CountOf<vector2::Line>(frame->State().GetDocument().elements);
+    return vector2::CountOf<vector2::Line>(frame->State().GetDocument());
 }
 std::size_t Polylines(MainFrame* frame) {
-    return vector2::CountOf<vector2::Polyline>(frame->State().GetDocument().elements);
+    return vector2::CountOf<vector2::Polyline>(frame->State().GetDocument());
 }
 const vector2::Polyline* LastPolyline(MainFrame* frame) {
-    const auto& elements = frame->State().GetDocument().elements;
+    const auto& elements = frame->State().GetDocument().layers.back().elements;
     for (auto it = elements.rbegin(); it != elements.rend(); ++it)
         if (const auto* polyline = vector2::As<vector2::Polyline>(*it)) return polyline;
     return nullptr;
@@ -237,6 +237,74 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
             Check(!frame->IsViewMode() && frame->State().PendingPoint(), "line mode resumes drawing");
             canvas->GetEventHandler()->ProcessEvent(escape);
+        }
+
+        {
+            wxCommandEvent snap(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
+            snap.SetInt(0);
+            frame->GetEventHandler()->ProcessEvent(snap);
+            frame->State().Reset();
+            canvas->FitPage();
+            wxCommandEvent line(wxEVT_MENU, lineId);
+            frame->GetEventHandler()->ProcessEvent(line);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+            const int moveId = frame->GetMenuBar()->FindMenuItem("Edit", "Move");
+            Check(moveId != wxNOT_FOUND, "find move command");
+            wxCommandEvent move(wxEVT_MENU, moveId);
+            frame->GetEventHandler()->ProcessEvent(move);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Check(canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "selection press anchors corner and captures mouse");
+            Mouse(canvas, wxEVT_MOTION, 420, 200);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+            Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 2, "right drag selects whole line on release");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 220);
+            Mouse(canvas, wxEVT_LEFT_UP, 300, 220);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().CanUndo(),
+                  "drag selection proceeds through from and to clicks");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 410, 190);
+            Mouse(canvas, wxEVT_MOTION, 390, 170);
+            Mouse(canvas, wxEVT_LEFT_UP, 390, 170);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 1, "left drag selects only enclosed point");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 281, 161);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "small motion keeps the two-click selection");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 200);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 2, "second click completes selection");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 200, 100);
+            Mouse(canvas, wxEVT_MOTION, 220, 120);
+            Mouse(canvas, wxEVT_LEFT_UP, 220, 120);
+            Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst,
+                  "empty drag releases capture and starts a new selection");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 160);
+            Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "zero-height drag keeps the first corner for another attempt");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+            Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst,
+                  "escape during drag releases capture and cancels selection");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            frame->GetEventHandler()->ProcessEvent(line);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+            Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  !frame->State().PendingPoint(), "switching mode cancels an active drag");
+            snap.SetInt(1);
+            frame->GetEventHandler()->ProcessEvent(snap);
         }
 
         Mouse(canvas, wxEVT_MOTION, 400, 250);

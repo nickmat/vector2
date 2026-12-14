@@ -43,6 +43,18 @@ void ForEachPoint(const Element& element, F&& visit) {
     }
 }
 
+template <class F>
+void ForEachPoint(Element& element, F&& visit) {
+    if (auto* line = std::get_if<Line>(&element.shape)) {
+        visit(line->start);
+        visit(line->end);
+    } else if (auto* polyline = std::get_if<Polyline>(&element.shape)) {
+        for (auto& point : polyline->points) visit(point);
+    } else {
+        for (auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
+    }
+}
+
 template <class T>
 const T* As(const Element& element) { return std::get_if<T>(&element.shape); }
 

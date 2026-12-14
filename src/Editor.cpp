@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include <wx/artprov.h>
+#include <wx/checklst.h>
 #include <wx/dcmemory.h>
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
@@ -24,18 +25,26 @@ enum {
     ID_Snap = wxID_HIGHEST + 1,
     ID_Line,
     ID_Polyline,
+    ID_Move,
     ID_ViewMode,
     ID_ZoomIn,
     ID_ZoomOut,
     ID_Fit,
-    ID_GridVisible
+    ID_GridVisible,
+    ID_LayerList,
+    ID_LayerNew,
+    ID_LayerRename,
+    ID_LayerDelete,
+    ID_LayerUp,
+    ID_LayerDown,
+    ID_LayerShowAll
 };
 constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline };
+enum class ToolIcon { Line, Polyline, Move };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -48,6 +57,18 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
         dc.SetBrush(*wxBLACK_BRUSH);
         const int m = size / 5, hi = size - m - 1;
         const int dot = std::max(2, size / 6);
+        if (icon == ToolIcon::Move) {
+            const int c = size / 2, a = std::max(2, size / 6);
+            dc.DrawLine(m, c, hi, c);
+            dc.DrawLine(c, m, c, hi);
+            dc.DrawLine(m, c, m + a, c - a); dc.DrawLine(m, c, m + a, c + a);
+            dc.DrawLine(hi, c, hi - a, c - a); dc.DrawLine(hi, c, hi - a, c + a);
+            dc.DrawLine(c, m, c - a, m + a); dc.DrawLine(c, m, c + a, m + a);
+            dc.DrawLine(c, hi, c - a, hi - a); dc.DrawLine(c, hi, c + a, hi - a);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
         wxPoint points[4];
         int count = 0;
         if (icon == ToolIcon::Line) {
@@ -94,6 +115,8 @@ MainFrame::MainFrame()
     auto* edit = new wxMenu;
     edit->Append(wxID_UNDO, "&Undo\tCtrl+Z");
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
+    edit->AppendSeparator();
+    edit->AppendCheckItem(ID_Move, "&Move\tM");
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
@@ -143,6 +166,9 @@ MainFrame::MainFrame()
         wxNullBitmap, "Line (L)");
     palette_->AddCheckTool(ID_Polyline, "Polyline", MakeToolIcon(ToolIcon::Polyline, iconSize),
         wxNullBitmap, "Polyline (P)");
+    palette_->AddSeparator();
+    palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
+        wxNullBitmap, "Move (M): select with a box, then pick a from and a to point");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
 
@@ -151,6 +177,20 @@ MainFrame::MainFrame()
     auto* work = new wxBoxSizer(wxHORIZONTAL);
     work->Add(palette_, 0, wxEXPAND);
     work->Add(canvas_, 1, wxEXPAND);
+    auto* layers = new wxPanel(this);
+    auto* layerSizer = new wxBoxSizer(wxVERTICAL);
+    layerSizer->Add(new wxStaticText(layers, wxID_ANY, "Layers (top first)"), 0, wxALL, 5);
+    layerList_ = new wxCheckListBox(layers, ID_LayerList, wxDefaultPosition, FromDIP(wxSize(170, 200)));
+    layerSizer->Add(layerList_, 1, wxEXPAND | wxLEFT | wxRIGHT, 5);
+    auto* buttons = new wxGridSizer(2, 2, 2);
+    const std::pair<int, const char*> layerButtons[] = {
+        {ID_LayerNew, "New"}, {ID_LayerRename, "Rename"}, {ID_LayerDelete, "Delete"},
+        {ID_LayerShowAll, "Show all"}, {ID_LayerUp, "Up"}, {ID_LayerDown, "Down"}};
+    for (const auto& [id, label] : layerButtons)
+        buttons->Add(new wxButton(layers, id, label), 0, wxEXPAND);
+    layerSizer->Add(buttons, 0, wxEXPAND | wxALL, 5);
+    layers->SetSizer(layerSizer);
+    work->Add(layers, 0, wxEXPAND);
     root->Add(work, 1, wxEXPAND);
     auto* info = new wxPanel(this);
     auto* infoSizer = new wxBoxSizer(wxVERTICAL);
@@ -171,6 +211,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnRedo, this, wxID_REDO);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::View); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
     Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
@@ -182,25 +223,144 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnFit, this, ID_Fit);
     Bind(wxEVT_MENU, &MainFrame::OnAbout, this, wxID_ABOUT);
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
+    Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { OnLayerSelected(); }, ID_LayerList);
+    Bind(wxEVT_CHECKLISTBOX, [this](wxCommandEvent& e) { OnLayerVisibility(e.GetInt()); }, ID_LayerList);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnLayerNew(); }, ID_LayerNew);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnLayerRename(); }, ID_LayerRename);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnLayerDelete(); }, ID_LayerDelete);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnLayerMove(true); }, ID_LayerUp);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnLayerMove(false); }, ID_LayerDown);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnShowAllLayers(); }, ID_LayerShowAll);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(state_.CanUndo()); }, wxID_UNDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(state_.CanRedo()); }, wxID_REDO);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(snapEnabled_); }, ID_Snap);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::View); }, ID_ViewMode);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     Centre();
+    RefreshLayerList();
     UpdateInformation();
+}
+
+namespace {
+std::size_t LayerAtRow(const vector2::Document& document, int row) {
+    return document.layers.size() - 1 - static_cast<std::size_t>(row);
+}
+}
+
+void MainFrame::RefreshLayerList() {
+    const auto& layers = state_.GetDocument().layers;
+    const int count = static_cast<int>(layers.size());
+    layerList_->Freeze();
+    layerList_->Clear();
+    for (int row = 0; row < count; ++row) {
+        const auto& layer = layers[count - 1 - row];
+        layerList_->Append(layer.name);
+        layerList_->Check(row, layer.visible);
+    }
+    layerList_->SetSelection(count - 1 - static_cast<int>(state_.ActiveLayer()));
+    layerList_->Thaw();
+}
+
+void MainFrame::LayerChanged() {
+    if (state_.GetMoveStage() == vector2::MoveStage::BoxFirst) canvas_->StopSelectionDrag();
+    RefreshLayerList();
+    canvas_->UpdateScrollbars();
+    canvas_->RefreshCandidate();
+    canvas_->Refresh(false);
+    UpdateInformation();
+}
+
+void MainFrame::OnLayerSelected() {
+    const int row = layerList_->GetSelection();
+    if (row == wxNOT_FOUND) return;
+    state_.SetActiveLayer(LayerAtRow(state_.GetDocument(), row));
+    notice_.clear();
+    UpdateInformation();
+    canvas_->SetFocus();
+}
+
+void MainFrame::OnLayerVisibility(int row) {
+    if (row < 0 || row >= static_cast<int>(layerList_->GetCount())) return;
+    state_.SetLayerVisible(LayerAtRow(state_.GetDocument(), row), layerList_->IsChecked(row));
+    const bool drawing = state_.PendingPoint() || !state_.PendingPolyline().empty();
+    notice_ = drawing && state_.DrawingLayerHidden()
+        ? "The layer being drawn on is hidden; show it to finish this element." : wxString();
+    canvas_->UpdateScrollbars();
+    canvas_->RefreshCandidate();
+    canvas_->Refresh(false);
+    UpdateInformation();
+}
+
+void MainFrame::OnShowAllLayers() {
+    for (std::size_t i = 0; i < state_.GetDocument().layers.size(); ++i) state_.SetLayerVisible(i, true);
+    notice_.clear();
+    LayerChanged();
+}
+
+void MainFrame::OnLayerNew() {
+    wxString name = wxGetTextFromUser("Layer name:", "New layer", state_.NextLayerName(), this).Trim().Trim(false);
+    if (name.empty()) return;
+    if (!state_.AddLayer(name)) {
+        wxMessageBox("A layer with that name already exists.", "New layer", wxOK | wxICON_WARNING, this);
+        return;
+    }
+    notice_.clear();
+    LayerChanged();
+}
+
+void MainFrame::OnLayerRename() {
+    const std::size_t index = state_.ActiveLayer();
+    wxString name = wxGetTextFromUser("Layer name:", "Rename layer",
+        state_.GetDocument().layers[index].name, this).Trim().Trim(false);
+    if (name.empty()) return;
+    if (!state_.RenameLayer(index, name)) {
+        wxMessageBox("A layer with that name already exists.", "Rename layer", wxOK | wxICON_WARNING, this);
+        return;
+    }
+    notice_.clear();
+    LayerChanged();
+}
+
+void MainFrame::OnLayerDelete() {
+    const std::size_t index = state_.ActiveLayer();
+    const auto& layer = state_.GetDocument().layers[index];
+    if (state_.GetDocument().layers.size() < 2) {
+        wxMessageBox("A drawing must keep at least one layer.", "Delete layer", wxOK | wxICON_WARNING, this);
+        return;
+    }
+    if (!layer.elements.empty() &&
+        wxMessageBox(wxString::Format("Delete layer \"%s\" and its %zu element(s)? This can be undone.",
+            layer.name, layer.elements.size()), "Delete layer", wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this) != wxYES)
+        return;
+    state_.RemoveLayer(index);
+    notice_.clear();
+    LayerChanged();
+}
+
+void MainFrame::OnLayerMove(bool up) {
+    const std::size_t index = state_.ActiveLayer();
+    const std::size_t count = state_.GetDocument().layers.size();
+    // Up means towards the top of the list, which is the end of the drawing order.
+    if (up ? index + 1 >= count : index == 0) return;
+    state_.MoveLayer(index, up ? index + 1 : index - 1);
+    notice_.clear();
+    LayerChanged();
 }
 
 void MainFrame::SetMode(Mode mode) {
     if (mode_ != mode) {
+        canvas_->StopSelectionDrag();
         state_.Cancel();
+        notice_.clear();
         mode_ = mode;
     }
     palette_->ToggleTool(ID_ViewMode, mode_ == Mode::View);
     palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
     palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
+    palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();
@@ -208,8 +368,16 @@ void MainFrame::SetMode(Mode mode) {
 }
 
 void MainFrame::UpdateInformation() {
-    instruction_->SetLabel(IsViewMode()
+    instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
+        : IsMoveMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
+                ? "Move: choose the first corner of the selection box."
+                : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
+                    ? "Move: choose the opposite corner. Right selects whole objects; left selects points (objects can deform)."
+                    : state_.GetMoveStage() == vector2::MoveStage::From
+                        ? "Move: choose the 'from' point. Esc cancels."
+                        : "Move: choose the 'to' point to finish. Esc cancels.")
         : IsPolylineMode()
             ? (state_.PendingPolyline().empty()
                 ? "Polyline: choose the start point."
@@ -220,7 +388,9 @@ void MainFrame::UpdateInformation() {
     auto pointText = [](const std::optional<vector2::Point>& p) -> wxString {
         return p ? wxString::Format("%.2f, %.2f mm", p->x, p->y) : wxString("--");
     };
-    details_->SetLabel(wxString::Format("Mouse: %s    Last: %s    Snap: %s (5 mm)    Zoom: %.1f px/mm",
+    const auto& activeLayer = state_.GetDocument().layers[state_.DrawingLayer()];
+    details_->SetLabel(wxString::Format("Layer: %s%s    Mouse: %s    Last: %s    Snap: %s (5 mm)    Zoom: %.1f px/mm",
+        activeLayer.name, activeLayer.visible ? "" : " (hidden)",
         pointText(canvas_->Candidate()), pointText(state_.LastPoint()),
         snapEnabled_ ? "on" : "off", canvas_->ZoomFactor()));
     wxString name = path_.empty() ? "Untitled" : wxFileName(path_).GetFullName();
@@ -263,6 +433,8 @@ void MainFrame::OnNew(wxCommandEvent&) {
     if (!ConfirmDiscard()) return;
     state_.Reset();
     path_.clear();
+    notice_.clear();
+    RefreshLayerList();
     canvas_->ResetInteraction();
     canvas_->FitPage();
     UpdateInformation();
@@ -281,6 +453,8 @@ void MainFrame::OnOpen(wxCommandEvent&) {
     }
     state_.Reset(std::move(document));
     path_ = dialog.GetPath();
+    notice_.clear();
+    RefreshLayerList();
     canvas_->ResetInteraction();
     canvas_->FitPage();
     UpdateInformation();
@@ -293,8 +467,16 @@ void MainFrame::OnClose(wxCloseEvent& event) {
     if (event.CanVeto() && !ConfirmDiscard()) { event.Veto(); return; }
     Destroy();
 }
-void MainFrame::OnUndo(wxCommandEvent&) { state_.Undo(); canvas_->UpdateScrollbars(); canvas_->RefreshCandidate(); }
-void MainFrame::OnRedo(wxCommandEvent&) { state_.Redo(); canvas_->UpdateScrollbars(); canvas_->RefreshCandidate(); }
+void MainFrame::OnUndo(wxCommandEvent&) {
+    const bool hidden = state_.Undo();
+    notice_ = hidden ? "Undo changed a hidden layer." : wxString();
+    LayerChanged();
+}
+void MainFrame::OnRedo(wxCommandEvent&) {
+    const bool hidden = state_.Redo();
+    notice_ = hidden ? "Redo changed a hidden layer." : wxString();
+    LayerChanged();
+}
 void MainFrame::OnSnap(wxCommandEvent& event) { snapEnabled_ = event.IsChecked(); canvas_->RefreshCandidate(); }
 void MainFrame::OnZoomIn(wxCommandEvent&) { canvas_->ZoomAtCentre(1.25); }
 void MainFrame::OnZoomOut(wxCommandEvent&) { canvas_->ZoomAtCentre(1.0 / 1.25); }
@@ -342,8 +524,10 @@ vector2::Point DrawingCanvas::Snap(vector2::Point point) const {
         double distance = std::hypot(point.x - p.x, point.y - p.y);
         if (distance < best) { best = distance; endpoint = p; }
     };
-    for (const auto& element : frame_->State().GetDocument().elements)
-        vector2::ForEachPoint(element, consider);
+    for (const auto& layer : frame_->State().GetDocument().layers) {
+        if (!layer.visible) continue;
+        for (const auto& element : layer.elements) vector2::ForEachPoint(element, consider);
+    }
     for (const auto& p : frame_->State().PendingPolyline()) consider(p);
     if (endpoint) return *endpoint;
     return {std::round(point.x / vector2::GridSpacing) * vector2::GridSpacing,
@@ -394,7 +578,19 @@ void DrawingCanvas::ZoomAtCentre(double factor) {
     wxSize size = GetClientSize();
     Zoom(factor, wxPoint(size.x / 2, size.y / 2));
 }
-void DrawingCanvas::ResetInteraction() { candidate_.reset(); frame_->State().Cancel(); Refresh(false); }
+void DrawingCanvas::StopSelectionDrag() {
+    if (!selectionPress_) return;
+    selectionPress_ = false;
+    selectionDragged_ = false;
+    if (HasCapture()) ReleaseMouse();
+}
+
+void DrawingCanvas::ResetInteraction() {
+    StopSelectionDrag();
+    candidate_.reset();
+    frame_->State().Cancel();
+    Refresh(false);
+}
 
 void DrawingCanvas::UpdateScrollbars() {
     if (trackingScrollbar_) return;
@@ -410,7 +606,10 @@ void DrawingCanvas::UpdateScrollbars() {
         minY = std::min(minY, point.y);
         maxY = std::max(maxY, point.y);
     };
-    for (const auto& element : document.elements) vector2::ForEachPoint(element, include);
+    for (const auto& layer : document.layers) {
+        if (!layer.visible) continue;
+        for (const auto& element : layer.elements) vector2::ForEachPoint(element, include);
+    }
     for (const auto& point : frame_->State().PendingPolyline()) include(point);
     auto update = [this](int orientation, int pixels, double offset, double low, double high, ScrollAxis& axis) {
         constexpr double limit = 1e100;
@@ -464,7 +663,36 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         else
             for (const auto& child : std::get<vector2::Group>(element.shape).children) drawElement(child);
     };
-    for (const auto& element : doc.elements) drawElement(element);
+    for (const auto& layer : doc.layers) {
+        if (!layer.visible) continue;
+        for (const auto& element : layer.elements) drawElement(element);
+    }
+    if (frame_->IsMoveMode()) {
+        const auto& st = frame_->State();
+        auto drawBox = [&](vector2::Point a, vector2::Point b) {
+            const wxColour c = b.x < a.x ? wxColour(40, 160, 70) : wxColour(40, 100, 210);
+            gc->SetPen(wxPen(c, 1, wxPENSTYLE_SHORT_DASH));
+            gc->SetBrush(wxBrush(wxColour(c.Red(), c.Green(), c.Blue(), 30)));
+            gc->DrawRectangle(x(std::min(a.x, b.x)), y(std::min(a.y, b.y)),
+                std::abs(b.x - a.x) * pixelsPerUnit_, std::abs(b.y - a.y) * pixelsPerUnit_);
+        };
+        if (st.BoxStart() && !st.BoxEnd()) {
+            if (candidate_) drawBox(*st.BoxStart(), *candidate_);
+        } else if (st.BoxStart() && st.BoxEnd()) {
+            drawBox(*st.BoxStart(), *st.BoxEnd());
+            if (st.MoveFrom() && candidate_) {
+                const vector2::Point delta{candidate_->x - st.MoveFrom()->x, candidate_->y - st.MoveFrom()->y};
+                gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
+                for (const auto& moved : st.MovedPreview(delta)) drawElement(moved);
+                gc->StrokeLine(x(st.MoveFrom()->x), y(st.MoveFrom()->y), x(candidate_->x), y(candidate_->y));
+            }
+            gc->SetPen(wxPen(wxColour(230, 130, 20), 1));
+            gc->SetBrush(wxBrush(wxColour(230, 130, 20)));
+            const double half = FromDIP(3);
+            for (const auto& point : st.SelectedPoints())
+                gc->DrawRectangle(x(point.x) - half, y(point.y) - half, 2 * half, 2 * half);
+        }
+    }
     const auto& pending = frame_->State().PendingPolyline();
     if (!pending.empty()) {
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
@@ -486,7 +714,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
 }
 
 void DrawingCanvas::StartPan(wxPoint position, bool leftButton) {
-    if (panning_) return;
+    if (panning_ || selectionPress_) return;
     SetFocus();
     panning_ = true;
     panWithLeft_ = leftButton;
@@ -506,13 +734,37 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         StartPan(event.GetPosition(), true);
         return;
     }
-    if (panning_) return;
+    if (panning_ || selectionPress_) return;
     SetFocus();
     UpdateCandidate(event.GetPosition());
-    if (frame_->IsPolylineMode()) {
-        frame_->State().ConfirmPolylinePoint(*candidate_);
-    } else if (!frame_->State().ConfirmPoint(*candidate_)) {
-        wxBell();
+    frame_->SetNotice({});
+    if (frame_->IsMoveMode()) {
+        const bool firstCorner = frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst;
+        const auto result = frame_->State().MoveClick(*candidate_);
+        if (firstCorner && result == vector2::MoveResult::Accepted) {
+            selectionPressPosition_ = event.GetPosition();
+            selectionPress_ = true;
+            selectionDragged_ = false;
+            CaptureMouse();
+        }
+        if (result == vector2::MoveResult::Rejected) wxBell();
+        else if (result == vector2::MoveResult::EmptySelection)
+            frame_->SetNotice("Nothing selected. Drag right to select whole objects, or left to select points.");
+        UpdateScrollbars();
+        frame_->UpdateInformation();
+        Refresh(false);
+        return;
+    }
+    bool accepted;
+    if (frame_->IsPolylineMode())
+        accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
+    else
+        accepted = frame_->State().ConfirmPoint(*candidate_);
+    if (!accepted) {
+        if (frame_->State().DrawingLayerHidden())
+            frame_->SetNotice("The layer is hidden. Show it (or pick another layer) to draw.");
+        else if (!frame_->IsPolylineMode())
+            wxBell();
     }
     UpdateScrollbars();
     frame_->UpdateInformation();
@@ -524,11 +776,32 @@ void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
         return;
     }
     if (panning_) return;
-    if (!frame_->State().FinishPolyline()) wxBell();
+    if (!frame_->State().FinishPolyline()) {
+        if (frame_->State().DrawingLayerHidden())
+            frame_->SetNotice("The layer is hidden. Show it to finish this polyline.");
+        else
+            wxBell();
+    }
     UpdateScrollbars();
     UpdateCandidate(event.GetPosition());
 }
 void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
+    if (selectionPress_) {
+        const wxPoint distance = event.GetPosition() - selectionPressPosition_;
+        const bool dragged = selectionDragged_ || std::hypot(distance.x, distance.y) >= FromDIP(4);
+        StopSelectionDrag();
+        if (dragged && frame_->IsMoveMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
+            UpdateCandidate(event.GetPosition());
+            const auto result = frame_->State().MoveClick(*candidate_);
+            if (result == vector2::MoveResult::Rejected) wxBell();
+            else if (result == vector2::MoveResult::EmptySelection)
+                frame_->SetNotice("Nothing selected. Drag right to select whole objects, or left to select points.");
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+        }
+        return;
+    }
     if (panning_ && panWithLeft_) EndPan(event.GetPosition());
 }
 void DrawingCanvas::OnMiddleDown(wxMouseEvent& event) {
@@ -538,6 +811,10 @@ void DrawingCanvas::OnMiddleUp(wxMouseEvent& event) {
     if (panning_ && !panWithLeft_) EndPan(event.GetPosition());
 }
 void DrawingCanvas::OnMotion(wxMouseEvent& event) {
+    if (selectionPress_) {
+        const wxPoint distance = event.GetPosition() - selectionPressPosition_;
+        if (std::hypot(distance.x, distance.y) >= FromDIP(4)) selectionDragged_ = true;
+    }
     if (panning_) {
         wxPoint position = event.GetPosition();
         offsetX_ += position.x - lastMouse_.x;
@@ -567,12 +844,21 @@ void DrawingCanvas::OnWheel(wxMouseEvent& event) {
 }
 void DrawingCanvas::OnKeyDown(wxKeyEvent& event) {
     if (event.GetKeyCode() == WXK_ESCAPE) {
+        StopSelectionDrag();
         frame_->State().Cancel();
+        frame_->SetNotice({});
         UpdateScrollbars();
         RefreshCandidate();
     } else event.Skip();
 }
 void DrawingCanvas::OnCaptureLost(wxMouseCaptureLostEvent&) {
+    if (selectionPress_) {
+        selectionPress_ = false;
+        selectionDragged_ = false;
+        frame_->State().Cancel();
+        frame_->SetNotice("Selection drag was interrupted; start the selection again.");
+        Refresh(false);
+    }
     panning_ = false;
     SetCursor(wxCursor(frame_->IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     UpdateScrollbars();
