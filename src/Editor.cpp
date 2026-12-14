@@ -90,6 +90,17 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
 }
 }
 
+void vector2::DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize) {
+    auto draw = [&] {
+        gc.StrokeLine(x - halfSize, y - halfSize, x + halfSize, y + halfSize);
+        gc.StrokeLine(x - halfSize, y + halfSize, x + halfSize, y - halfSize);
+    };
+    gc.SetPen(wxPen(*wxWHITE, std::max(3, halfSize / 2)));
+    draw();
+    gc.SetPen(wxPen(wxColour(30, 80, 190), std::max(1, halfSize / 4)));
+    draw();
+}
+
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, "Vector2", wxDefaultPosition, wxSize(1050, 750)) {
 #ifdef __WXMSW__
@@ -558,10 +569,8 @@ void DrawingCanvas::FitPage() {
         std::max(1, size.y - 80) / height), MinZoom, MaxZoom);
     offsetX_ = (size.x - width * pixelsPerUnit_) / 2;
     offsetY_ = (size.y - height * pixelsPerUnit_) / 2;
-    candidate_.reset();
     UpdateScrollbars();
-    frame_->UpdateInformation();
-    Refresh(false);
+    RefreshCandidate();
 }
 
 void DrawingCanvas::Zoom(double factor, wxPoint anchor) {
@@ -569,10 +578,8 @@ void DrawingCanvas::Zoom(double factor, wxPoint anchor) {
     pixelsPerUnit_ = std::clamp(pixelsPerUnit_ * factor, MinZoom, MaxZoom);
     offsetX_ = anchor.x - point.x * pixelsPerUnit_;
     offsetY_ = anchor.y - point.y * pixelsPerUnit_;
-    candidate_.reset();
     UpdateScrollbars();
-    frame_->UpdateInformation();
-    Refresh(false);
+    RefreshCandidate();
 }
 void DrawingCanvas::ZoomAtCentre(double factor) {
     wxSize size = GetClientSize();
@@ -710,6 +717,9 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         gc->SetPen(wxPen(wxColour(210, 45, 45), 1));
         gc->StrokeLine(px - 8, py, px + 8, py);
         gc->StrokeLine(px, py - 8, px, py + 8);
+    }
+    if (!frame_->IsViewMode() && !panning_ && candidate_) {
+        vector2::DrawDrawingCursor(*gc, x(candidate_->x), y(candidate_->y), FromDIP(6));
     }
 }
 

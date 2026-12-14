@@ -10,6 +10,10 @@ class DrawingCanvas;
 class wxToolBar;
 class wxCheckListBox;
 
+namespace vector2 {
+void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
+}
+
 class MainFrame : public wxFrame {
 public:
     MainFrame();

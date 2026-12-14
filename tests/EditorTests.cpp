@@ -58,6 +58,19 @@ wxImage RenderGrid(vector2::GridMode mode, double offsetX = 3, double offsetY = 
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderDrawingCursor() {
+    wxBitmap bitmap(40, 40);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxBLACK_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) vector2::DrawDrawingCursor(*gc, 20, 20, 6);
+        else Check(false, "create drawing cursor graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 }
 
 int main(int argc, char** argv) {
@@ -74,6 +87,14 @@ int main(int argc, char** argv) {
           vector2::GridDotSize(100, 4) == 12, "dot size respects DPI-aware limits");
     const auto negative = vector2::GridPositions(40, -7, 10);
     Check(negative.size() == 4 && negative[0] == 3 && negative[1] == 13, "grid remains aligned when panned across origin");
+    const wxImage cursor = RenderDrawingCursor();
+    Check(cursor.IsOk(), "render drawing cursor");
+    if (cursor.IsOk()) {
+        Check(cursor.GetBlue(17, 17) > cursor.GetRed(17, 17) &&
+              cursor.GetBlue(17, 23) > cursor.GetRed(17, 23), "drawing cursor has blue diagonal arms");
+        Check(cursor.GetRed(20, 25) == 0 && cursor.GetGreen(20, 25) == 0 &&
+              cursor.GetBlue(20, 25) == 0, "drawing cursor does not have vertical arms");
+    }
     const wxImage visible = RenderGrid(vector2::GridMode::Visible);
     const wxImage hidden = RenderGrid(vector2::GridMode::Hidden);
     Check(visible.IsOk() && hidden.IsOk(), "render grid bitmaps");
@@ -143,6 +164,10 @@ int main(int argc, char** argv) {
         Check(!frame->IsViewMode(), "line mode can be selected");
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate().has_value(), "mouse position produces candidate");
+        Mouse(canvas, wxEVT_LEAVE_WINDOW, 400, 250);
+        Check(!canvas->Candidate(), "drawing cursor disappears when the pointer leaves");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Check(canvas->Candidate().has_value(), "drawing cursor returns when the pointer moves over the canvas");
         Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
         Check(frame->State().PendingPoint().has_value(), "first click begins line");
         Mouse(canvas, wxEVT_MOTION, 500, 300);
