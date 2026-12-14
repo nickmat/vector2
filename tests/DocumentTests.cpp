@@ -216,6 +216,70 @@ int main() {
         Check(layered.GetDocument().layers.size() == 1 && line(layered, 0, 1).end.y == 15, "undo through a layer edit");
     }
 
+    {
+        vector2::DrawingState groups;
+        groups.ConfirmPoint({0, 0}); groups.ConfirmPoint({10, 0});
+        groups.ConfirmPoint({100, 0}); groups.ConfirmPoint({110, 0});
+        groups.AddLayer("Top");
+        groups.ConfirmPoint({0, 10}); groups.ConfirmPoint({10, 10});
+        groups.MarkSaved();
+        groups.MoveClick({-1, -1}); groups.MoveClick({11, 11});
+        Check(groups.GroupSelection() == vector2::GroupResult::Done, "group objects from multiple layers");
+        const auto& grouped = groups.GetDocument();
+        Check(grouped.layers[0].elements.size() == 1 && grouped.layers[1].elements.size() == 1,
+              "group transfers selected objects to active layer");
+        const auto* group = vector2::As<vector2::Group>(grouped.layers[1].elements[0]);
+        Check(group && group->children.size() == 2 &&
+              std::get<vector2::Line>(group->children[0].shape).start.y == 0 &&
+              std::get<vector2::Line>(group->children[1].shape).start.y == 10,
+              "group retains selected elements in drawing order");
+        groups.SetLayerVisible(1, false);
+        Check(groups.Undo(), "undo grouping reports affected hidden layer");
+        Check(!groups.IsModified() && groups.GetDocument().layers[0].elements.size() == 2 &&
+              groups.GetDocument().layers[1].elements.size() == 1 && !groups.GetDocument().layers[1].visible,
+              "undo restores source layers without changing visibility or clean state");
+        Check(groups.Redo(), "redo grouping reports affected hidden layer");
+        groups.SetLayerVisible(1, true);
+        groups.MoveClick({11, 1}); groups.MoveClick({9, -1});
+        Check(groups.SelectedPoints().size() == 4, "crossing selection picks entire group");
+        groups.MoveClick({10, 0}); groups.MoveClick({20, 0});
+        const auto* moved = vector2::As<vector2::Group>(groups.GetDocument().layers[1].elements[0]);
+        Check(moved && std::get<vector2::Line>(moved->children[0].shape).start.x == 10 &&
+              std::get<vector2::Line>(moved->children[1].shape).end.x == 20, "move translates the whole group");
+        groups.Undo();
+        groups.MoveClick({11, 1}); groups.MoveClick({9, -1});
+        Check(groups.UngroupSelection() == vector2::GroupResult::Done &&
+              groups.GetDocument().layers[1].elements.size() == 2, "ungroup restores children on group layer");
+        groups.Undo();
+        Check(vector2::As<vector2::Group>(groups.GetDocument().layers[1].elements[0]) != nullptr, "undo ungroup");
+        groups.Redo();
+        Check(groups.GetDocument().layers[1].elements.size() == 2, "redo ungroup");
+        groups.MoveClick({-1, -1}); groups.MoveClick({11, 11});
+        groups.SetLayerVisible(1, false);
+        Check(groups.GroupSelection() == vector2::GroupResult::HiddenTarget, "hidden target prevents grouping");
+        groups.Cancel();
+        groups.SetLayerVisible(1, true);
+        groups.MoveClick({-1, -1}); groups.MoveClick({11, 11});
+        Check(groups.GroupSelection() == vector2::GroupResult::Done, "regroup children");
+        groups.SetActiveLayer(0);
+        groups.MoveClick({-1, -1}); groups.MoveClick({111, 11});
+        Check(groups.GroupSelection() == vector2::GroupResult::Done, "group can contain another group");
+        const auto* outerGroup = vector2::As<vector2::Group>(groups.GetDocument().layers[0].elements[0]);
+        Check(outerGroup && outerGroup->children.size() == 2 &&
+              vector2::As<vector2::Group>(outerGroup->children[1]), "nested group structure retained");
+        const wxString groupPath = wxFileName::CreateTempFileName("vector2-groups");
+        wxString groupError;
+        vector2::Document restored;
+        Check(!groupPath.empty() && vector2::SaveSvg(groups.GetDocument(), groupPath, groupError) &&
+              vector2::LoadSvg(groupPath, restored, groupError) &&
+              vector2::As<vector2::Group>(restored.layers[0].elements[0]), "created nested group survives SVG round trip");
+        if (!groupPath.empty()) Check(wxRemoveFile(groupPath), "remove group SVG fixture");
+        groups.MoveClick({-1, -1}); groups.MoveClick({111, 11});
+        Check(groups.UngroupSelection() == vector2::GroupResult::Done &&
+              groups.GetDocument().layers[0].elements.size() == 2 &&
+              vector2::As<vector2::Group>(groups.GetDocument().layers[0].elements[1]), "ungroup removes one level only");
+    }
+
     vector2::Document original;
     original.pageWidthMm = 210;
     original.pageHeightMm = 297;

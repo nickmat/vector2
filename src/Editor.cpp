@@ -26,6 +26,8 @@ enum {
     ID_Line,
     ID_Polyline,
     ID_Move,
+    ID_Group,
+    ID_Ungroup,
     ID_ViewMode,
     ID_ZoomIn,
     ID_ZoomOut,
@@ -128,6 +130,8 @@ MainFrame::MainFrame()
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
     edit->AppendSeparator();
     edit->AppendCheckItem(ID_Move, "&Move\tM");
+    edit->AppendCheckItem(ID_Group, "&Group\tG");
+    edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
@@ -223,6 +227,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::View); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
     Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
@@ -249,6 +255,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     Centre();
     RefreshLayerList();
@@ -381,11 +389,13 @@ void MainFrame::SetMode(Mode mode) {
 void MainFrame::UpdateInformation() {
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
+        : (IsGroupMode() || IsUngroupMode())
+            ? (IsGroupMode() ? "Group: select objects with a box. Esc cancels." : "Ungroup: select groups with a box. Esc cancels.")
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
                 ? "Move: choose the first corner of the selection box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
-                    ? "Move: choose the opposite corner. Right selects whole objects; left selects points (objects can deform)."
+                    ? "Move: right selects whole objects; left selects points. Groups move as a unit."
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
@@ -674,7 +684,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         if (!layer.visible) continue;
         for (const auto& element : layer.elements) drawElement(element);
     }
-    if (frame_->IsMoveMode()) {
+    if (frame_->IsSelectionMode()) {
         const auto& st = frame_->State();
         auto drawBox = [&](vector2::Point a, vector2::Point b) {
             const wxColour c = b.x < a.x ? wxColour(40, 160, 70) : wxColour(40, 100, 210);
@@ -739,6 +749,25 @@ void DrawingCanvas::EndPan(wxPoint position) {
     UpdateScrollbars();
     UpdateCandidate(position);
 }
+void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
+    if (result == vector2::MoveResult::Rejected) {
+        wxBell();
+    } else if (result == vector2::MoveResult::EmptySelection) {
+        frame_->SetNotice("Nothing selected. Choose another selection box.");
+    } else if (result == vector2::MoveResult::Accepted &&
+               frame_->State().GetMoveStage() == vector2::MoveStage::From && !frame_->IsMoveMode()) {
+        const auto groupResult = frame_->IsGroupMode() ? frame_->State().GroupSelection() : frame_->State().UngroupSelection();
+        switch (groupResult) {
+        case vector2::GroupResult::Done: frame_->SetNotice("Selection updated. Choose another box or switch tools."); break;
+        case vector2::GroupResult::NotEnoughElements: frame_->SetNotice("Select at least two objects to group."); break;
+        case vector2::GroupResult::NoGroups: frame_->SetNotice("The selection contains no groups."); break;
+        case vector2::GroupResult::HiddenTarget: frame_->SetNotice("Show the active layer before grouping."); break;
+        case vector2::GroupResult::TooDeep: frame_->SetNotice("Grouping would exceed the maximum group depth."); break;
+        }
+        if (groupResult != vector2::GroupResult::Done) frame_->State().Cancel();
+    }
+}
+
 void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     if (frame_->IsViewMode()) {
         StartPan(event.GetPosition(), true);
@@ -748,7 +777,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     SetFocus();
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
-    if (frame_->IsMoveMode()) {
+    if (frame_->IsSelectionMode()) {
         const bool firstCorner = frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst;
         const auto result = frame_->State().MoveClick(*candidate_);
         if (firstCorner && result == vector2::MoveResult::Accepted) {
@@ -757,9 +786,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             selectionDragged_ = false;
             CaptureMouse();
         }
-        if (result == vector2::MoveResult::Rejected) wxBell();
-        else if (result == vector2::MoveResult::EmptySelection)
-            frame_->SetNotice("Nothing selected. Drag right to select whole objects, or left to select points.");
+        HandleSelectionResult(result);
         UpdateScrollbars();
         frame_->UpdateInformation();
         Refresh(false);
@@ -800,12 +827,10 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
         const wxPoint distance = event.GetPosition() - selectionPressPosition_;
         const bool dragged = selectionDragged_ || std::hypot(distance.x, distance.y) >= FromDIP(4);
         StopSelectionDrag();
-        if (dragged && frame_->IsMoveMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
+        if (dragged && frame_->IsSelectionMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
             UpdateCandidate(event.GetPosition());
             const auto result = frame_->State().MoveClick(*candidate_);
-            if (result == vector2::MoveResult::Rejected) wxBell();
-            else if (result == vector2::MoveResult::EmptySelection)
-                frame_->SetNotice("Nothing selected. Drag right to select whole objects, or left to select points.");
+            HandleSelectionResult(result);
             UpdateScrollbars();
             frame_->UpdateInformation();
             Refresh(false);

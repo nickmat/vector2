@@ -13,6 +13,7 @@ namespace vector2 {
 
 enum class MoveStage { BoxFirst, BoxSecond, From, To };
 enum class MoveResult { Accepted, Rejected, EmptySelection, Done };
+enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
 
 class DrawingState {
 public:
@@ -51,7 +52,7 @@ public:
     const std::optional<Point>& BoxEnd() const { return boxEnd_; }
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
 
-    // Selection box: dragging right selects whole elements, dragging left selects every point inside.
+    // Rightward selection takes whole elements; leftward selection takes points, except that groups remain whole.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
     MoveResult MoveClick(Point p) {
         switch (GetMoveStage()) {
@@ -105,6 +106,58 @@ public:
             }
         });
         return points;
+    }
+
+    GroupResult GroupSelection() {
+        if (!document_.layers[activeLayer_].visible) return GroupResult::HiddenTarget;
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        Group group;
+        std::size_t pointIndex = 0;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            edit.beforeLayers.push_back(document_.layers[layer].elements);
+            for (const auto& element : document_.layers[layer].elements) {
+                const bool selected = ElementSelected(element, pointIndex);
+                if (selected) {
+                    if (GroupDepth(element) >= 64) return GroupResult::TooDeep;
+                    edit.affectedLayers.push_back(layer);
+                    group.children.push_back(element);
+                } else {
+                    edit.afterLayers[layer].push_back(element);
+                }
+            }
+        }
+        if (group.children.size() < 2) return GroupResult::NotEnoughElements;
+        edit.affectedLayers.push_back(activeLayer_);
+        edit.afterLayers[activeLayer_].push_back(Element{std::move(group)});
+        Push(std::move(edit));
+        return GroupResult::Done;
+    }
+
+    GroupResult UngroupSelection() {
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t pointIndex = 0;
+        bool found = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            edit.beforeLayers.push_back(document_.layers[layer].elements);
+            for (const auto& element : document_.layers[layer].elements) {
+                const bool selected = ElementSelected(element, pointIndex);
+                const auto* group = As<Group>(element);
+                if (selected && group) {
+                    edit.affectedLayers.push_back(layer);
+                    edit.afterLayers[layer].insert(edit.afterLayers[layer].end(), group->children.begin(), group->children.end());
+                    found = true;
+                } else {
+                    edit.afterLayers[layer].push_back(element);
+                }
+            }
+        }
+        if (!found) return GroupResult::NoGroups;
+        Push(std::move(edit));
+        return GroupResult::Done;
     }
 
     // Copies of the visible elements that contain selected points, shown as they would look after the move.
@@ -262,7 +315,7 @@ public:
 
 private:
     struct Edit {
-        enum class Kind { AddElement, AddLayer, RemoveLayer, RenameLayer, MoveLayer, MovePoints };
+        enum class Kind { AddElement, AddLayer, RemoveLayer, RenameLayer, MoveLayer, MovePoints, ReplaceElements };
         Kind kind;
         std::size_t layer = 0;   // layer index (move: source)
         std::size_t target = 0;  // move: destination
@@ -273,7 +326,36 @@ private:
         std::vector<std::size_t> indices;  // MovePoints: document-wide point indices, ascending
         std::vector<Point> before;
         std::vector<Point> after;
+        std::vector<std::vector<Element>> beforeLayers;
+        std::vector<std::vector<Element>> afterLayers;
+        std::vector<std::size_t> affectedLayers;
     };
+
+    static int GroupDepth(const Element& element) {
+        const auto* group = As<Group>(element);
+        if (!group) return 0;
+        int depth = 0;
+        for (const auto& child : group->children) depth = std::max(depth, GroupDepth(child));
+        return depth + 1;
+    }
+
+    bool ElementSelected(const Element& element, std::size_t& pointIndex) const {
+        const auto first = pointIndex;
+        ForEachPoint(element, [&](const Point&) { ++pointIndex; });
+        const auto found = std::lower_bound(selected_.begin(), selected_.end(), first);
+        return found != selected_.end() && *found < pointIndex;
+    }
+
+    bool ReplaceLayers(const Edit& edit, bool forward) {
+        const auto& layers = forward ? edit.afterLayers : edit.beforeLayers;
+        bool hidden = false;
+        for (const auto index : edit.affectedLayers) {
+            if (!document_.layers[index].visible) hidden = true;
+        }
+        for (std::size_t i = 0; i < layers.size(); ++i)
+            document_.layers[i].elements = layers[i];
+        return hidden;
+    }
 
     template <class D, class F>
     static void ForEachDocPoint(D& document, F&& visit) {
@@ -307,8 +389,9 @@ private:
                 });
                 if (!layer.visible) continue;
                 const bool all = std::all_of(inside.begin(), inside.end(), [](bool in) { return in; });
+                const bool any = std::any_of(inside.begin(), inside.end(), [](bool in) { return in; });
                 for (std::size_t k = 0; k < inside.size(); ++k) {
-                    if (crossing ? inside[k] : all) selected.push_back(first + k);
+                    if (crossing ? (As<Group>(element) ? any : inside[k]) : all) selected.push_back(first + k);
                 }
             }
         }
@@ -361,6 +444,7 @@ private:
         case Edit::Kind::RenameLayer: document_.layers[edit.layer].name = edit.newName; break;
         case Edit::Kind::MoveLayer: MoveLayerRaw(edit.layer, edit.target); break;
         case Edit::Kind::MovePoints: SetPoints(edit, true); break;
+        case Edit::Kind::ReplaceElements: return ReplaceLayers(edit, true);
         }
         return false;
     }
@@ -376,6 +460,7 @@ private:
         case Edit::Kind::RenameLayer: document_.layers[edit.layer].name = edit.oldName; break;
         case Edit::Kind::MoveLayer: MoveLayerRaw(edit.target, edit.layer); break;
         case Edit::Kind::MovePoints: SetPoints(edit, false); break;
+        case Edit::Kind::ReplaceElements: return ReplaceLayers(edit, false);
         }
         return false;
     }

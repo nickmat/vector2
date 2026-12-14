@@ -34,10 +34,13 @@ public:
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
     bool IsMoveMode() const { return mode_ == Mode::Move; }
+    bool IsGroupMode() const { return mode_ == Mode::Group; }
+    bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
+    bool IsSelectionMode() const { return IsMoveMode() || IsGroupMode() || IsUngroupMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Move };
+    enum class Mode { View, Line, Polyline, Move, Group, Ungroup };
     void SetMode(Mode mode);
     bool ConfirmDiscard();
     bool Save(bool saveAs);
@@ -85,6 +88,7 @@ private:
     vector2::Point ToDrawing(wxPoint screen) const;
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
+    void HandleSelectionResult(vector2::MoveResult result);
     void OnPaint(wxPaintEvent&);
     void StartPan(wxPoint position, bool leftButton);
     void EndPan(wxPoint position);

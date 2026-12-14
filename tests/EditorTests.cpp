@@ -328,6 +328,28 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
             Check(!canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
                   !frame->State().PendingPoint(), "switching mode cancels an active drag");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 190);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 400, 190);
+            const int groupId = frame->GetMenuBar()->FindMenuItem("Edit", "Group");
+            const int ungroupId = frame->GetMenuBar()->FindMenuItem("Edit", "Ungroup");
+            Check(groupId != wxNOT_FOUND && ungroupId != wxNOT_FOUND, "find grouping commands");
+            wxCommandEvent group(wxEVT_MENU, groupId);
+            frame->GetEventHandler()->ProcessEvent(group);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->IsGroupMode() && frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]),
+                  "group menu and drag create a group");
+            wxCommandEvent ungroup(wxEVT_MENU, ungroupId);
+            frame->GetEventHandler()->ProcessEvent(ungroup);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->IsUngroupMode() && frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "ungroup menu and two-click selection release the group");
+            frame->GetEventHandler()->ProcessEvent(line);
             snap.SetInt(1);
             frame->GetEventHandler()->ProcessEvent(snap);
         }
