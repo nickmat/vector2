@@ -58,6 +58,21 @@ wxImage RenderGrid(vector2::GridMode mode, double offsetX = 3, double offsetY = 
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vector2::Point>& candidate = {}, bool groupMode = false) {
+    wxBitmap bitmap(160, 160);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            vector2::DrawDocumentElements(*gc, state, !groupMode, groupMode, candidate, 10, 10, 4);
+            vector2::DrawSelectionBox(*gc, state, candidate, 10, 10, 4);
+        } else Check(false, "create move graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 wxImage RenderDrawingCursor() {
     wxBitmap bitmap(40, 40);
     wxMemoryDC dc(bitmap);
@@ -94,6 +109,55 @@ int main(int argc, char** argv) {
               cursor.GetBlue(17, 23) > cursor.GetRed(17, 23), "drawing cursor has blue diagonal arms");
         Check(cursor.GetRed(20, 25) == 0 && cursor.GetGreen(20, 25) == 0 &&
               cursor.GetBlue(20, 25) == 0, "drawing cursor does not have vertical arms");
+    }
+    vector2::Document moveDocument;
+    moveDocument.drawingScale = 4;
+    moveDocument.layers[0].elements.push_back(vector2::Element{vector2::Line{{5, 10}, {25, 10}}});
+    moveDocument.layers[0].elements.push_back(vector2::Element{vector2::Line{{5, 30}, {25, 30}}});
+    vector2::DrawingState moveState;
+    moveState.Reset(moveDocument);
+    const wxImage unselected = RenderMove(moveState);
+    moveState.MoveClick({0, 5});
+    const wxImage selecting = RenderMove(moveState, vector2::Point{30, 15});
+    moveState.MoveClick({30, 15});
+    const wxImage selected = RenderMove(moveState, vector2::Point{30, 15});
+    const wxImage groupSelected = RenderMove(moveState, vector2::Point{30, 15}, true);
+    Check(unselected.IsOk() && selected.IsOk() && groupSelected.IsOk(), "render move and group selections");
+    if (unselected.IsOk() && selected.IsOk() && groupSelected.IsOk()) {
+        Check(groupSelected.GetRed(50, 50) == selected.GetRed(50, 50) &&
+              groupSelected.GetRed(50, 49) == selected.GetRed(50, 49), "group selection uses the same thin grey stroke as move");
+        Check(groupSelected.GetRed(50, 30) == 255 && groupSelected.GetGreen(50, 30) == 255 &&
+              groupSelected.GetBlue(50, 30) == 255, "completed group selection box is not drawn");
+        Check(selected.GetRed(50, 50) > unselected.GetRed(50, 50) && selected.GetRed(50, 50) < 230,
+              "selected line is lighter than normal geometry");
+        Check(selected.GetRed(50, 49) > unselected.GetRed(50, 49), "selected line is thinner than normal geometry");
+        Check(selected.GetRed(50, 130) == unselected.GetRed(50, 130), "unselected line retains its normal appearance");
+        bool boxVisible = false;
+        bool boxRemoved = true;
+        for (int x = 20; x < 120; ++x) {
+            boxVisible = boxVisible || selecting.GetRed(x, 30) < 250 || selecting.GetGreen(x, 30) < 250;
+            boxRemoved = boxRemoved && selected.GetRed(x, 30) == 255 && selected.GetGreen(x, 30) == 255 && selected.GetBlue(x, 30) == 255;
+        }
+        Check(boxVisible && boxRemoved, "selection box disappears after the second corner");
+    }
+    vector2::DrawingState touchState;
+    touchState.Reset(moveDocument);
+    touchState.MoveClick({15, 10});
+    Check(touchState.SelectTouch({15, 10}, 1), "select line for touch rendering");
+    const wxImage touchSelected = RenderMove(touchState, vector2::Point{30, 15});
+    Check(touchSelected.IsOk() && touchSelected.GetRed(50, 50) == selected.GetRed(50, 50) &&
+          touchSelected.GetRed(50, 30) == 255, "touch selection renders thin grey geometry without a box");
+    moveState.MoveClick({0, 0});
+    const wxImage preview = RenderMove(moveState, vector2::Point{0, 10});
+    Check(preview.IsOk(), "render move preview");
+    if (preview.IsOk()) {
+        bool blue = false;
+        for (int x = 30; x < 100; ++x)
+            for (int y = 88; y <= 92; ++y)
+                blue = blue || preview.GetBlue(x, y) > preview.GetRed(x, y);
+        Check(blue, "move preview draws translated selected geometry");
+        Check(preview.GetRed(10, 30) == 255 && preview.GetGreen(10, 30) == 255 && preview.GetBlue(10, 30) == 255,
+              "move preview does not draw a from-to guide line");
     }
     const wxImage visible = RenderGrid(vector2::GridMode::Visible);
     const wxImage hidden = RenderGrid(vector2::GridMode::Hidden);
@@ -296,7 +360,7 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_MOTION, 390, 170);
             Mouse(canvas, wxEVT_LEFT_UP, 390, 170);
             Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
-                  frame->State().SelectedPoints().size() == 1, "left drag selects only enclosed point");
+                  frame->State().SelectedPoints().size() == 2, "left drag selects both endpoints of the line");
             canvas->GetEventHandler()->ProcessEvent(escape);
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
             Mouse(canvas, wxEVT_LEFT_UP, 281, 161);
@@ -335,12 +399,60 @@ int main(int argc, char** argv) {
             Check(groupId != wxNOT_FOUND && ungroupId != wxNOT_FOUND, "find grouping commands");
             wxCommandEvent group(wxEVT_MENU, groupId);
             frame->GetEventHandler()->ProcessEvent(group);
+            frame->State().MarkSaved();
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
             Mouse(canvas, wxEVT_MOTION, 420, 210);
             Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
-            Check(frame->IsGroupMode() && frame->State().GetDocument().layers[0].elements.size() == 1 &&
+            Check(frame->IsGroupMode() && frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 4 &&
+                  frame->State().GetDocument().layers[0].elements.size() == 2 && !frame->State().IsModified(),
+                  "group drag selects without creating a group or modifying the document");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().GetDocument().layers[0].elements.size() == 2 && !frame->State().IsModified(),
+                  "escape cancels the group before confirmation");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && !frame->State().IsModified(),
+                  "two clicks select for grouping without committing");
+            frame->State().SetLayerVisible(0, false);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && !frame->State().IsModified(),
+                  "hidden target keeps selection for retry");
+            frame->State().SetLayerVisible(0, true);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().IsModified() &&
+                  frame->State().GetDocument().layers[0].elements.size() == 1 &&
                   vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]),
-                  "group menu and drag create a group");
+                  "third click creates the group after the target is shown");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(!frame->State().IsModified() && frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "undo restores the ungrouped drawing and saved state");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]),
+                  "redo restores the group");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            frame->GetEventHandler()->ProcessEvent(line);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "switching tools cancels pending grouping");
+            frame->GetEventHandler()->ProcessEvent(group);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]),
+                  "a click confirms a drag selection and creates a group");
             wxCommandEvent ungroup(wxEVT_MENU, ungroupId);
             frame->GetEventHandler()->ProcessEvent(ungroup);
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
@@ -349,6 +461,151 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
             Check(frame->IsUngroupMode() && frame->State().GetDocument().layers[0].elements.size() == 2,
                   "ungroup menu and two-click selection release the group");
+            frame->State().MarkSaved();
+            frame->GetEventHandler()->ProcessEvent(move);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 185);
+            Mouse(canvas, wxEVT_MOTION, 420, 195);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 195);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 4,
+                  "drag box adds to touched selection and completes it");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().SelectedPoints().empty(),
+                  "escape cancels an open touch selection");
+            snap.SetInt(1);
+            frame->GetEventHandler()->ProcessEvent(snap);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 181);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 181);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().SelectedPoints().size() == 2,
+                  "clicking line interior adds whole element using pointer rather than snapped candidate");
+            snap.SetInt(0);
+            frame->GetEventHandler()->ProcessEvent(snap);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 190);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 190);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().SelectedPoints().size() == 4 && !frame->State().IsModified(),
+                  "single clicks accumulate without completing selection or modifying document");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 190);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 190);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 4,
+                  "double-click finishes selection without setting the move from point");
+            const auto beforeMove = frame->State().SelectedPoints();
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 510, 310);
+            Mouse(canvas, wxEVT_LEFT_UP, 510, 310);
+            const auto& movedElements = frame->State().GetDocument().layers[0].elements;
+            const auto* firstMoved = vector2::As<vector2::Line>(movedElements[0]);
+            const auto* secondMoved = vector2::As<vector2::Line>(movedElements[1]);
+            const double delta = 10 / canvas->ZoomFactor();
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().IsModified() &&
+                  firstMoved && secondMoved && std::abs(firstMoved->start.x - beforeMove[0].x - delta) < 1e-8 &&
+                  std::abs(firstMoved->end.y - beforeMove[1].y - delta) < 1e-8 &&
+                  std::abs(secondMoved->start.x - beforeMove[2].x - delta) < 1e-8 &&
+                  std::abs(secondMoved->end.y - beforeMove[3].y - delta) < 1e-8,
+                  "completed selection moves every point of both touched elements");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(!frame->State().IsModified() &&
+                  vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[0])->start.x == beforeMove[0].x &&
+                  vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[1])->end.y == beforeMove[3].y,
+                  "undo restores both touched elements");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(frame->State().IsModified() &&
+                  std::abs(vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[1])->end.y - beforeMove[3].y - delta) < 1e-8,
+                  "redo restores the multi-element move");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            frame->GetEventHandler()->ProcessEvent(group);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 185);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 185);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "group single click selects nearby lines without completing selection");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 185);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 185);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "group double-click completes selection but waits for confirmation");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]),
+                  "confirm grouping of touched lines");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 2, "undo direct grouping");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]), "redo direct grouping");
+            frame->GetEventHandler()->ProcessEvent(ungroup);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Check(frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 1,
+                  "single click selects group without ungrouping");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "double-click completes selection and ungroups");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
+                  vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]), "undo direct ungrouping");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(frame->State().GetDocument().layers[0].elements.size() == 2, "redo direct ungrouping");
+            frame->GetEventHandler()->ProcessEvent(move);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst,
+                  "drag starting on geometry makes a box rather than selecting by touch");
+            const int radius = canvas->FromDIP(6);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180 - radius);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180 - radius);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().SelectedPoints().size() == 2,
+                  "screen-space touch radius includes its boundary at the original zoom");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 179 - radius);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 179 - radius);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "one pixel beyond touch radius starts a box at the original zoom");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            const wxSize client = canvas->GetClientSize();
+            const int zoomedX = client.x / 2 + 2 * (350 - client.x / 2);
+            const int zoomedY = client.y / 2 + 2 * (180 - client.y / 2);
+            canvas->ZoomAtCentre(2.0);
+            Mouse(canvas, wxEVT_LEFT_DOWN, zoomedX, zoomedY - radius);
+            Mouse(canvas, wxEVT_LEFT_UP, zoomedX, zoomedY - radius);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().SelectedPoints().size() == 2,
+                  "screen-space touch radius includes its boundary when zoomed in");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, zoomedX, zoomedY - radius - 1);
+            Mouse(canvas, wxEVT_LEFT_UP, zoomedX, zoomedY - radius - 1);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "one pixel beyond touch radius starts a box when zoomed in");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            canvas->ZoomAtCentre(0.5);
+            frame->GetEventHandler()->ProcessEvent(line);
+            const int centreX = client.x / 2, centreY = client.y / 2;
+            Mouse(canvas, wxEVT_LEFT_DOWN, centreX - 50, centreY);
+            Mouse(canvas, wxEVT_LEFT_DOWN, centreX + 50, centreY);
+            frame->GetEventHandler()->ProcessEvent(move);
+            canvas->ZoomAtCentre(100.0);
+            const double halfStroke = 0.25 * frame->State().GetDocument().drawingScale * canvas->ZoomFactor() / 2;
+            const int insideStroke = static_cast<int>(std::floor(halfStroke - 1));
+            Check(insideStroke > radius, "zoom makes line wider than the normal selection radius");
+            Mouse(canvas, wxEVT_LEFT_DOWN, centreX, centreY - insideStroke);
+            Mouse(canvas, wxEVT_LEFT_UP, centreX, centreY - insideStroke);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && !frame->State().SelectedPoints().empty(),
+                  "clicking within the visible width of a thick line selects it");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, centreX, centreY - static_cast<int>(std::ceil(halfStroke + 1)));
+            Mouse(canvas, wxEVT_LEFT_UP, centreX, centreY - static_cast<int>(std::ceil(halfStroke + 1)));
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
+                  "clicking beyond a thick line's visible edge starts a box");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            canvas->ZoomAtCentre(0.01);
+            frame->GetEventHandler()->ProcessEvent(undo);
             frame->GetEventHandler()->ProcessEvent(line);
             snap.SetInt(1);
             frame->GetEventHandler()->ProcessEvent(snap);

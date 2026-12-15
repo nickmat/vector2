@@ -44,7 +44,7 @@ public:
     void Cancel() { pendingPoint_.reset(); pendingPolyline_.clear(); ResetMove(); }
 
     MoveStage GetMoveStage() const {
-        if (!selected_.empty()) return moveFrom_ ? MoveStage::To : MoveStage::From;
+        if (selectionComplete_) return moveFrom_ ? MoveStage::To : MoveStage::From;
         return boxStart_ ? MoveStage::BoxSecond : MoveStage::BoxFirst;
     }
     const std::optional<Point>& BoxStart() const { return boxStart_; }
@@ -52,7 +52,7 @@ public:
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
 
     bool SelectTouch(Point point, double tolerance) {
-        if (GetMoveStage() != MoveStage::BoxSecond || !std::isfinite(tolerance) || tolerance < 0) return false;
+        if (selectionComplete_ || !std::isfinite(tolerance) || tolerance < 0) return false;
         std::vector<std::size_t> hits;
         std::size_t index = 0;
         for (const auto& layer : document_.layers) {
@@ -64,9 +64,15 @@ public:
             }
         }
         if (hits.empty()) return false;
-        selected_ = std::move(hits);
+        AddToSelection(hits);
         boxStart_.reset();
         boxEnd_.reset();
+        return true;
+    }
+
+    bool FinishSelection() {
+        if (selectionComplete_ || boxStart_ || selected_.empty()) return false;
+        selectionComplete_ = true;
         return true;
     }
 
@@ -83,11 +89,12 @@ public:
                 return MoveResult::Rejected;
             boxEnd_ = p;
             lastPoint_ = p;
-            selected_ = ComputeSelection(*boxStart_, p);
+            AddToSelection(ComputeSelection(*boxStart_, p));
             if (selected_.empty()) {
                 ResetMove();
                 return MoveResult::EmptySelection;
             }
+            selectionComplete_ = true;
             return MoveResult::Accepted;
         case MoveStage::From:
             moveFrom_ = p;
@@ -389,6 +396,13 @@ private:
         boxEnd_.reset();
         moveFrom_.reset();
         selected_.clear();
+        selectionComplete_ = false;
+    }
+
+    void AddToSelection(const std::vector<std::size_t>& indices) {
+        selected_.insert(selected_.end(), indices.begin(), indices.end());
+        std::sort(selected_.begin(), selected_.end());
+        selected_.erase(std::unique(selected_.begin(), selected_.end()), selected_.end());
     }
 
     std::vector<std::size_t> ComputeSelection(Point a, Point b) const {
@@ -506,6 +520,7 @@ private:
     std::optional<Point> boxEnd_;
     std::optional<Point> moveFrom_;
     std::vector<std::size_t> selected_;
+    bool selectionComplete_ = false;
 };
 
 }

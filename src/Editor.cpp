@@ -126,8 +126,7 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
     normal.Width(std::max(1.0, 0.25 * doc.drawingScale * scale));
     const auto normalPen = gc.CreatePen(normal);
     const auto selectedPen = gc.CreatePen(wxGraphicsPenInfo(wxColour(130, 130, 130)).Width(1.0));
-    const auto stage = state.GetMoveStage();
-    const bool showSelection = (moveMode || groupMode) && (stage == MoveStage::From || stage == MoveStage::To);
+    const bool showSelection = moveMode || groupMode;
     std::size_t pointIndex = 0;
     for (const auto& layer : doc.layers) {
         for (const auto& element : layer.elements) {
@@ -235,7 +234,7 @@ MainFrame::MainFrame()
         wxNullBitmap, "Polyline (P)");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
-        wxNullBitmap, "Move (M): click an object or select with a box, then pick from and to points");
+        wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
 
@@ -444,12 +443,12 @@ void MainFrame::UpdateInformation() {
         : IsGroupMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Group: click to create the group. Esc cancels."
-                : "Group: click objects or select with a box. Esc cancels.")
+                : "Group: click objects; double-click to finish, or select with a box. Esc cancels.")
         : IsUngroupMode()
-            ? "Ungroup: click a group or select with a box. Esc cancels."
+            ? "Ungroup: click groups; double-click to finish, or select with a box. Esc cancels."
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
-                ? "Move: click an object or choose the first corner of a selection box."
+                ? "Move: click objects; double-click to finish, or select with a box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
                     ? "Move: right selects fully enclosed objects; left selects objects with any point inside."
                     : state_.GetMoveStage() == vector2::MoveStage::From
@@ -718,7 +717,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     const wxSize size = GetClientSize();
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
-    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(), frame_->IsGroupMode(), candidate_,
+    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(), frame_->IsGroupMode() || frame_->IsUngroupMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_);
     auto strokePolyline = [&](const std::vector<vector2::Point>& points) {
         if (points.size() < 2) return;
@@ -771,7 +770,7 @@ void DrawingCanvas::EndPan(wxPoint position) {
 void DrawingCanvas::CompleteGrouping() {
     const auto result = frame_->IsGroupMode() ? frame_->State().GroupSelection() : frame_->State().UngroupSelection();
     switch (result) {
-    case vector2::GroupResult::Done: frame_->SetNotice("Selection updated. Choose another box or switch tools."); break;
+    case vector2::GroupResult::Done: frame_->SetNotice("Selection updated. Select more objects or switch tools."); break;
     case vector2::GroupResult::NotEnoughElements: frame_->SetNotice("Select at least two objects to group."); break;
     case vector2::GroupResult::NoGroups: frame_->SetNotice("The selection contains no groups."); break;
     case vector2::GroupResult::HiddenTarget: frame_->SetNotice("Show the active layer, then click to create the group."); break;
@@ -781,11 +780,18 @@ void DrawingCanvas::CompleteGrouping() {
         frame_->State().Cancel();
 }
 
+bool DrawingCanvas::SelectTouch(wxPoint position) {
+    const double strokeWidth = std::max(1.0, 0.25 * frame_->State().GetDocument().drawingScale * pixelsPerUnit_);
+    // Allow for rounding when converting screen coordinates to drawing units.
+    const double tolerance = (std::max(static_cast<double>(FromDIP(6)), strokeWidth / 2) + 1e-7) / pixelsPerUnit_;
+    return frame_->State().SelectTouch(ToDrawing(position), tolerance);
+}
+
 void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
     if (result == vector2::MoveResult::Rejected) {
         wxBell();
     } else if (result == vector2::MoveResult::EmptySelection) {
-        frame_->SetNotice("Nothing selected. Choose another selection box.");
+        frame_->SetNotice("Nothing selected. Click objects or choose another selection box.");
     } else if (result == vector2::MoveResult::Accepted && frame_->IsUngroupMode() &&
                frame_->State().GetMoveStage() == vector2::MoveStage::From) {
         CompleteGrouping();
@@ -839,6 +845,15 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     Refresh(false);
 }
 void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
+    if (frame_->IsSelectionMode() && !panning_ && !selectionPress_ &&
+        frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst && SelectTouch(event.GetPosition())) {
+        frame_->State().FinishSelection();
+        frame_->SetNotice({});
+        HandleSelectionResult(vector2::MoveResult::Accepted);
+        UpdateScrollbars();
+        UpdateCandidate(event.GetPosition());
+        return;
+    }
     if (!frame_->IsPolylineMode()) {
         OnLeftDown(event);
         return;
@@ -864,11 +879,7 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
                 UpdateCandidate(event.GetPosition());
                 HandleSelectionResult(frame_->State().MoveClick(*candidate_));
             } else {
-                const double strokeWidth = std::max(1.0, 0.25 * frame_->State().GetDocument().drawingScale * pixelsPerUnit_);
-                // Allow for rounding when converting screen coordinates to drawing units.
-                const double tolerance = (std::max(static_cast<double>(FromDIP(6)), strokeWidth / 2) + 1e-7) / pixelsPerUnit_;
-                if (frame_->State().SelectTouch(ToDrawing(pressPosition), tolerance))
-                    HandleSelectionResult(vector2::MoveResult::Accepted);
+                SelectTouch(pressPosition);
             }
             UpdateScrollbars();
             frame_->UpdateInformation();

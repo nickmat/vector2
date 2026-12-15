@@ -164,23 +164,59 @@ int main() {
         win.Redo();
         Check(line(win, 0, 0).end.x == 10.1, "redo repeats the move");
 
-        // Crossing (drag left): points inside move, so elements with points outside deform.
+        // Crossing (drag left): an element with any point inside moves as a whole.
         vector2::DrawingState cross = makeState();
         cross.MoveClick({11, 1});
-        Check(cross.MoveClick({5, -1}) == MoveResult::Accepted && cross.SelectedPoints().size() == 1, "crossing selects points inside");
+        Check(cross.MoveClick({5, -1}) == MoveResult::Accepted && cross.SelectedPoints().size() == 2, "crossing selects the whole line");
+        const auto preview = cross.MovedPreview({0, 3});
+        const auto* previewLine = preview.empty() ? nullptr : vector2::As<vector2::Line>(preview[0]);
+        Check(preview.size() == 1 && previewLine && previewLine->start.y == 3 && previewLine->end.y == 3,
+              "crossing preview translates both endpoints");
         cross.MoveClick({10, 0});
         Check(cross.MoveClick({10, 3}) == MoveResult::Done &&
-              line(cross, 0, 0).start.y == 0 && line(cross, 0, 0).end.y == 3 && line(cross, 0, 1).start.y == 5,
-              "crossing move deforms the element");
+              line(cross, 0, 0).start.y == 3 && line(cross, 0, 0).end.y == 3 && line(cross, 0, 1).start.y == 5,
+              "crossing move translates the whole line and leaves unselected lines alone");
+        cross.Undo();
+        Check(line(cross, 0, 0).start.y == 0 && line(cross, 0, 0).end.y == 0, "undo crossing move restores both endpoints");
+        cross.Redo();
+        Check(line(cross, 0, 0).start.y == 3 && line(cross, 0, 0).end.y == 3, "redo crossing move translates both endpoints");
 
-        // A crossing box that takes in a shared endpoint moves it for every element that uses it.
+        // A crossing box that takes in a shared endpoint selects both whole elements.
         vector2::DrawingState shared;
         shared.ConfirmPoint({0, 0}); shared.ConfirmPoint({10, 0});
         shared.ConfirmPoint({10, 0}); shared.ConfirmPoint({10, 10});
         shared.MoveClick({12, 2}); shared.MoveClick({8, -2});
         shared.MoveClick({10, 0}); shared.MoveClick({20, 0});
-        Check(line(shared, 0, 0).end.x == 20 && line(shared, 0, 1).start.x == 20 && line(shared, 0, 1).end.x == 10,
-              "points inside the box move together");
+        Check(line(shared, 0, 0).start.x == 10 && line(shared, 0, 0).end.x == 20 &&
+              line(shared, 0, 1).start.x == 20 && line(shared, 0, 1).end.x == 20,
+              "whole elements sharing an enclosed endpoint move together");
+
+        vector2::DrawingState polyline;
+        polyline.ConfirmPolylinePoint({0, 0}); polyline.ConfirmPolylinePoint({10, 0});
+        polyline.ConfirmPolylinePoint({20, 10}); polyline.FinishPolyline();
+        polyline.MarkSaved();
+        polyline.MoveClick({10, 1});
+        Check(polyline.MoveClick({9, -1}) == MoveResult::Accepted && polyline.SelectedPoints().size() == 3,
+              "crossing selects every polyline point when a vertex is on the box boundary");
+        polyline.MoveClick({0, 0}); polyline.MoveClick({5, 5});
+        const auto* movedPolyline = PolylineAt(polyline.GetDocument(), 0);
+        Check(movedPolyline && movedPolyline->points[0].x == 5 && movedPolyline->points[1].x == 15 &&
+              movedPolyline->points[2].x == 25 && movedPolyline->points[2].y == 15,
+              "crossing moves the entire polyline without deformation");
+        polyline.Undo();
+        const auto* restoredPolyline = PolylineAt(polyline.GetDocument(), 0);
+        Check(!polyline.IsModified() && restoredPolyline && restoredPolyline->points[0].x == 0 &&
+              restoredPolyline->points[1].x == 10 && restoredPolyline->points[2].y == 10,
+              "undo restores the entire polyline");
+        polyline.Redo();
+        movedPolyline = PolylineAt(polyline.GetDocument(), 0);
+        Check(movedPolyline && movedPolyline->points[0].x == 5 && movedPolyline->points[2].x == 25,
+              "redo translates the entire polyline");
+
+        vector2::DrawingState segment = makeState();
+        segment.MoveClick({6, 1});
+        Check(segment.MoveClick({4, -1}) == MoveResult::EmptySelection,
+              "crossing geometry without an enclosed point does not select the line");
 
         // Nothing selected, cancel, hidden layers.
         vector2::DrawingState empty = makeState();
@@ -278,6 +314,73 @@ int main() {
         Check(groups.UngroupSelection() == vector2::GroupResult::Done &&
               groups.GetDocument().layers[0].elements.size() == 2 &&
               vector2::As<vector2::Group>(groups.GetDocument().layers[0].elements[1]), "ungroup removes one level only");
+    }
+
+    {
+        vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {20, 0}}});
+        document.layers[0].elements.push_back(vector2::Element{vector2::Polyline{{{0, 1}, {20, 1}, {20, 10}}}});
+        vector2::Group inner;
+        inner.children.push_back(vector2::Element{vector2::Line{{0, 20}, {20, 20}}});
+        vector2::Group outer;
+        outer.children.push_back(vector2::Element{std::move(inner)});
+        outer.children.push_back(vector2::Element{vector2::Line{{0, 30}, {20, 30}}});
+        document.layers[0].elements.push_back(vector2::Element{std::move(outer)});
+        document.layers.push_back(vector2::Layer{"Hidden", false, {vector2::Element{vector2::Line{{0, 0}, {20, 0}}}}});
+        vector2::DrawingState touch;
+        touch.Reset(document);
+        touch.MoveClick({10, 0});
+        Check(touch.SelectTouch({10, 0.5}, 0.5) && touch.SelectedPoints().size() == 5 && !touch.IsModified(),
+              "touch selects all visible segments within tolerance, including polyline interiors");
+        Check(touch.GetMoveStage() == vector2::MoveStage::BoxFirst && !touch.BoxStart() && !touch.BoxEnd() &&
+              touch.SelectTouch({10, 0.5}, 0.5) && touch.SelectedPoints().size() == 5,
+              "touch keeps selection open and repeated touches do not duplicate points");
+        Check(touch.FinishSelection() && touch.GetMoveStage() == vector2::MoveStage::From &&
+              !touch.SelectTouch({10, 20}, 1) && !touch.FinishSelection(),
+              "finishing touch selection advances once and prevents replacement");
+        touch.MoveClick({0, 0}); touch.MoveClick({5, 5});
+        const auto* movedLine = vector2::As<vector2::Line>(touch.GetDocument().layers[0].elements[0]);
+        const auto* movedPolyline = vector2::As<vector2::Polyline>(touch.GetDocument().layers[0].elements[1]);
+        Check(movedLine && movedLine->start.x == 5 && movedLine->end.x == 25 &&
+              movedPolyline && movedPolyline->points[2].x == 25 &&
+              vector2::As<vector2::Line>(touch.GetDocument().layers[1].elements[0])->start.x == 0,
+              "touch move translates whole visible hits but not hidden geometry");
+        touch.Undo();
+        Check(!touch.IsModified() && vector2::As<vector2::Line>(touch.GetDocument().layers[0].elements[0])->start.x == 0,
+              "touch move undo restores the document");
+        touch.Redo();
+        Check(vector2::As<vector2::Line>(touch.GetDocument().layers[0].elements[0])->start.x == 5,
+              "touch move redo restores the translation");
+        touch.Cancel();
+        touch.MoveClick({10, 20});
+        Check(touch.SelectTouch({10, 20}, 0.1) && touch.SelectedPoints().size() == 4,
+              "touch inside a nested group selects the whole outer group");
+        touch.Cancel();
+        touch.MoveClick({10, 15});
+        Check(!touch.SelectTouch({10, 15}, 1) && touch.GetMoveStage() == vector2::MoveStage::BoxSecond,
+              "a miss leaves the first selection-box corner anchored");
+        touch.Cancel();
+        Check(touch.SelectTouch({10, 20}, 0.1) && touch.SelectTouch({10, 5}, 0.1) &&
+              touch.SelectedPoints().size() == 6, "separate touches accumulate complete elements in document order");
+        touch.MoveClick({26, 7});
+        Check(!touch.FinishSelection() && touch.MoveClick({4, 4}) == vector2::MoveResult::Accepted &&
+              touch.SelectedPoints().size() == 9 && touch.GetMoveStage() == vector2::MoveStage::From,
+              "box adds to existing selection without duplicates and completes selection");
+        touch.Cancel();
+        Check(!touch.FinishSelection() && touch.SelectedPoints().empty(), "cancel clears an open or finished selection");
+        Check(touch.SelectTouch({10, 5}, 0.1), "select before changing visibility");
+        touch.SetLayerVisible(0, false);
+        Check(!touch.SelectTouch({10, 20}, 0.1) && touch.SelectedPoints().size() == 2,
+              "hidden geometry cannot be added but previous selection is retained");
+        touch.SetLayerVisible(0, true);
+        touch.MoveClick({50, 50});
+        Check(touch.MoveClick({60, 60}) == vector2::MoveResult::Accepted && touch.SelectedPoints().size() == 2 &&
+              touch.GetMoveStage() == vector2::MoveStage::From, "empty box completes the existing selection");
+        touch.Cancel();
+        Check(!vector2::SegmentHit({21, 0}, {0, 0}, {20, 0}, 0.5) &&
+              vector2::SegmentHit({20.5, 0}, {0, 0}, {20, 0}, 0.5) &&
+              vector2::SegmentHit({1, 1}, {1, 1}, {1, 1}, 0),
+              "segment hit test handles endpoints and zero-length geometry");
     }
 
     vector2::Document original;

@@ -92,6 +92,7 @@ private:
     vector2::Point ToDrawing(wxPoint screen) const;
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
+    bool SelectTouch(wxPoint position);
     void HandleSelectionResult(vector2::MoveResult result);
     void CompleteGrouping();
     void OnPaint(wxPaintEvent&);
