@@ -103,6 +103,58 @@ void vector2::DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int h
     draw();
 }
 
+void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
+                                   const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
+    const auto& doc = state.GetDocument();
+    const auto x = [=](double value) { return offsetX + value * scale; };
+    const auto y = [=](double value) { return offsetY + value * scale; };
+    std::function<void(const Element&)> draw = [&](const Element& element) {
+        if (const auto* line = As<Line>(element)) {
+            gc.StrokeLine(x(line->start.x), y(line->start.y), x(line->end.x), y(line->end.y));
+        } else if (const auto* polyline = As<Polyline>(element)) {
+            if (polyline->points.size() < 2) return;
+            auto path = gc.CreatePath();
+            path.MoveToPoint(x(polyline->points[0].x), y(polyline->points[0].y));
+            for (std::size_t i = 1; i < polyline->points.size(); ++i)
+                path.AddLineToPoint(x(polyline->points[i].x), y(polyline->points[i].y));
+            gc.StrokePath(path);
+        } else {
+            for (const auto& child : std::get<Group>(element.shape).children) draw(child);
+        }
+    };
+    wxGraphicsPenInfo normal(*wxBLACK);
+    normal.Width(std::max(1.0, 0.25 * doc.drawingScale * scale));
+    const auto normalPen = gc.CreatePen(normal);
+    const auto selectedPen = gc.CreatePen(wxGraphicsPenInfo(wxColour(130, 130, 130)).Width(1.0));
+    const auto stage = state.GetMoveStage();
+    const bool showSelection = (moveMode || groupMode) && (stage == MoveStage::From || stage == MoveStage::To);
+    std::size_t pointIndex = 0;
+    for (const auto& layer : doc.layers) {
+        for (const auto& element : layer.elements) {
+            const bool selected = state.ElementSelected(element, pointIndex);
+            if (!layer.visible) continue;
+            gc.SetPen(showSelection && selected ? selectedPen : normalPen);
+            draw(element);
+        }
+    }
+    if (moveMode && showSelection && state.MoveFrom() && candidate) {
+        const Point delta{candidate->x - state.MoveFrom()->x, candidate->y - state.MoveFrom()->y};
+        gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
+        for (const auto& element : state.MovedPreview(delta)) draw(element);
+    }
+}
+
+void vector2::DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
+                               double offsetX, double offsetY, double scale) {
+    if (!state.BoxStart() || state.BoxEnd() || !candidate) return;
+    const Point a = *state.BoxStart(), b = *candidate;
+    const wxColour colour = b.x < a.x ? wxColour(40, 160, 70) : wxColour(40, 100, 210);
+    gc.SetPen(wxPen(colour, 1, wxPENSTYLE_SHORT_DASH));
+    gc.SetBrush(wxBrush(wxColour(colour.Red(), colour.Green(), colour.Blue(), 30)));
+    gc.DrawRectangle(offsetX + std::min(a.x, b.x) * scale, offsetY + std::min(a.y, b.y) * scale,
+                     std::abs(b.x - a.x) * scale, std::abs(b.y - a.y) * scale);
+}
+
 MainFrame::MainFrame()
     : wxFrame(nullptr, wxID_ANY, "Vector2", wxDefaultPosition, wxSize(1050, 750)) {
 #ifdef __WXMSW__
@@ -183,7 +235,7 @@ MainFrame::MainFrame()
         wxNullBitmap, "Polyline (P)");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
-        wxNullBitmap, "Move (M): select with a box, then pick a from and a to point");
+        wxNullBitmap, "Move (M): click an object or select with a box, then pick from and to points");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
 
@@ -389,13 +441,17 @@ void MainFrame::SetMode(Mode mode) {
 void MainFrame::UpdateInformation() {
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
-        : (IsGroupMode() || IsUngroupMode())
-            ? (IsGroupMode() ? "Group: select objects with a box. Esc cancels." : "Ungroup: select groups with a box. Esc cancels.")
+        : IsGroupMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Group: click to create the group. Esc cancels."
+                : "Group: click objects or select with a box. Esc cancels.")
+        : IsUngroupMode()
+            ? "Ungroup: click a group or select with a box. Esc cancels."
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
-                ? "Move: choose the first corner of the selection box."
+                ? "Move: click an object or choose the first corner of a selection box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
-                    ? "Move: right selects whole objects; left selects points. Groups move as a unit."
+                    ? "Move: right selects fully enclosed objects; left selects objects with any point inside."
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
@@ -662,9 +718,8 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     const wxSize size = GetClientSize();
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
-    wxGraphicsPenInfo linePen(*wxBLACK);
-    linePen.Width(std::max(1.0, 0.25 * doc.drawingScale * pixelsPerUnit_));
-    gc->SetPen(gc->CreatePen(linePen));
+    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(), frame_->IsGroupMode(), candidate_,
+                                  offsetX_, offsetY_, pixelsPerUnit_);
     auto strokePolyline = [&](const std::vector<vector2::Point>& points) {
         if (points.size() < 2) return;
         auto path = gc->CreatePath();
@@ -672,44 +727,8 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         for (size_t i = 1; i < points.size(); ++i) path.AddLineToPoint(x(points[i].x), y(points[i].y));
         gc->StrokePath(path);
     };
-    std::function<void(const vector2::Element&)> drawElement = [&](const vector2::Element& element) {
-        if (const auto* line = vector2::As<vector2::Line>(element))
-            gc->StrokeLine(x(line->start.x), y(line->start.y), x(line->end.x), y(line->end.y));
-        else if (const auto* polyline = vector2::As<vector2::Polyline>(element))
-            strokePolyline(polyline->points);
-        else
-            for (const auto& child : std::get<vector2::Group>(element.shape).children) drawElement(child);
-    };
-    for (const auto& layer : doc.layers) {
-        if (!layer.visible) continue;
-        for (const auto& element : layer.elements) drawElement(element);
-    }
-    if (frame_->IsSelectionMode()) {
-        const auto& st = frame_->State();
-        auto drawBox = [&](vector2::Point a, vector2::Point b) {
-            const wxColour c = b.x < a.x ? wxColour(40, 160, 70) : wxColour(40, 100, 210);
-            gc->SetPen(wxPen(c, 1, wxPENSTYLE_SHORT_DASH));
-            gc->SetBrush(wxBrush(wxColour(c.Red(), c.Green(), c.Blue(), 30)));
-            gc->DrawRectangle(x(std::min(a.x, b.x)), y(std::min(a.y, b.y)),
-                std::abs(b.x - a.x) * pixelsPerUnit_, std::abs(b.y - a.y) * pixelsPerUnit_);
-        };
-        if (st.BoxStart() && !st.BoxEnd()) {
-            if (candidate_) drawBox(*st.BoxStart(), *candidate_);
-        } else if (st.BoxStart() && st.BoxEnd()) {
-            drawBox(*st.BoxStart(), *st.BoxEnd());
-            if (st.MoveFrom() && candidate_) {
-                const vector2::Point delta{candidate_->x - st.MoveFrom()->x, candidate_->y - st.MoveFrom()->y};
-                gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
-                for (const auto& moved : st.MovedPreview(delta)) drawElement(moved);
-                gc->StrokeLine(x(st.MoveFrom()->x), y(st.MoveFrom()->y), x(candidate_->x), y(candidate_->y));
-            }
-            gc->SetPen(wxPen(wxColour(230, 130, 20), 1));
-            gc->SetBrush(wxBrush(wxColour(230, 130, 20)));
-            const double half = FromDIP(3);
-            for (const auto& point : st.SelectedPoints())
-                gc->DrawRectangle(x(point.x) - half, y(point.y) - half, 2 * half, 2 * half);
-        }
-    }
+    if (frame_->IsSelectionMode())
+        vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     const auto& pending = frame_->State().PendingPolyline();
     if (!pending.empty()) {
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
@@ -749,22 +768,27 @@ void DrawingCanvas::EndPan(wxPoint position) {
     UpdateScrollbars();
     UpdateCandidate(position);
 }
+void DrawingCanvas::CompleteGrouping() {
+    const auto result = frame_->IsGroupMode() ? frame_->State().GroupSelection() : frame_->State().UngroupSelection();
+    switch (result) {
+    case vector2::GroupResult::Done: frame_->SetNotice("Selection updated. Choose another box or switch tools."); break;
+    case vector2::GroupResult::NotEnoughElements: frame_->SetNotice("Select at least two objects to group."); break;
+    case vector2::GroupResult::NoGroups: frame_->SetNotice("The selection contains no groups."); break;
+    case vector2::GroupResult::HiddenTarget: frame_->SetNotice("Show the active layer, then click to create the group."); break;
+    case vector2::GroupResult::TooDeep: frame_->SetNotice("Grouping would exceed the maximum group depth."); break;
+    }
+    if (result != vector2::GroupResult::Done && result != vector2::GroupResult::HiddenTarget)
+        frame_->State().Cancel();
+}
+
 void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
     if (result == vector2::MoveResult::Rejected) {
         wxBell();
     } else if (result == vector2::MoveResult::EmptySelection) {
         frame_->SetNotice("Nothing selected. Choose another selection box.");
-    } else if (result == vector2::MoveResult::Accepted &&
-               frame_->State().GetMoveStage() == vector2::MoveStage::From && !frame_->IsMoveMode()) {
-        const auto groupResult = frame_->IsGroupMode() ? frame_->State().GroupSelection() : frame_->State().UngroupSelection();
-        switch (groupResult) {
-        case vector2::GroupResult::Done: frame_->SetNotice("Selection updated. Choose another box or switch tools."); break;
-        case vector2::GroupResult::NotEnoughElements: frame_->SetNotice("Select at least two objects to group."); break;
-        case vector2::GroupResult::NoGroups: frame_->SetNotice("The selection contains no groups."); break;
-        case vector2::GroupResult::HiddenTarget: frame_->SetNotice("Show the active layer before grouping."); break;
-        case vector2::GroupResult::TooDeep: frame_->SetNotice("Grouping would exceed the maximum group depth."); break;
-        }
-        if (groupResult != vector2::GroupResult::Done) frame_->State().Cancel();
+    } else if (result == vector2::MoveResult::Accepted && frame_->IsUngroupMode() &&
+               frame_->State().GetMoveStage() == vector2::MoveStage::From) {
+        CompleteGrouping();
     }
 }
 
@@ -778,6 +802,13 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
+        if (frame_->IsGroupMode() && frame_->State().GetMoveStage() == vector2::MoveStage::From) {
+            CompleteGrouping();
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+            return;
+        }
         const bool firstCorner = frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst;
         const auto result = frame_->State().MoveClick(*candidate_);
         if (firstCorner && result == vector2::MoveResult::Accepted) {
@@ -826,11 +857,19 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
     if (selectionPress_) {
         const wxPoint distance = event.GetPosition() - selectionPressPosition_;
         const bool dragged = selectionDragged_ || std::hypot(distance.x, distance.y) >= FromDIP(4);
+        const wxPoint pressPosition = selectionPressPosition_;
         StopSelectionDrag();
-        if (dragged && frame_->IsSelectionMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
-            UpdateCandidate(event.GetPosition());
-            const auto result = frame_->State().MoveClick(*candidate_);
-            HandleSelectionResult(result);
+        if (frame_->IsSelectionMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
+            if (dragged) {
+                UpdateCandidate(event.GetPosition());
+                HandleSelectionResult(frame_->State().MoveClick(*candidate_));
+            } else {
+                const double strokeWidth = std::max(1.0, 0.25 * frame_->State().GetDocument().drawingScale * pixelsPerUnit_);
+                // Allow for rounding when converting screen coordinates to drawing units.
+                const double tolerance = (std::max(static_cast<double>(FromDIP(6)), strokeWidth / 2) + 1e-7) / pixelsPerUnit_;
+                if (frame_->State().SelectTouch(ToDrawing(pressPosition), tolerance))
+                    HandleSelectionResult(vector2::MoveResult::Accepted);
+            }
             UpdateScrollbars();
             frame_->UpdateInformation();
             Refresh(false);

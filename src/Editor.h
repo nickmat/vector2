@@ -12,6 +12,10 @@ class wxCheckListBox;
 
 namespace vector2 {
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
+void DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
+                          const std::optional<Point>& candidate, double offsetX, double offsetY, double scale);
+void DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
+                      double offsetX, double offsetY, double scale);
 }
 
 class MainFrame : public wxFrame {
@@ -89,6 +93,7 @@ private:
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
     void HandleSelectionResult(vector2::MoveResult result);
+    void CompleteGrouping();
     void OnPaint(wxPaintEvent&);
     void StartPan(wxPoint position, bool leftButton);
     void EndPan(wxPoint position);

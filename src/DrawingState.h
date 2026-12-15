@@ -44,15 +44,33 @@ public:
     void Cancel() { pendingPoint_.reset(); pendingPolyline_.clear(); ResetMove(); }
 
     MoveStage GetMoveStage() const {
-        if (!boxStart_) return MoveStage::BoxFirst;
-        if (!boxEnd_) return MoveStage::BoxSecond;
-        return moveFrom_ ? MoveStage::To : MoveStage::From;
+        if (!selected_.empty()) return moveFrom_ ? MoveStage::To : MoveStage::From;
+        return boxStart_ ? MoveStage::BoxSecond : MoveStage::BoxFirst;
     }
     const std::optional<Point>& BoxStart() const { return boxStart_; }
     const std::optional<Point>& BoxEnd() const { return boxEnd_; }
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
 
-    // Rightward selection takes whole elements; leftward selection takes points, except that groups remain whole.
+    bool SelectTouch(Point point, double tolerance) {
+        if (GetMoveStage() != MoveStage::BoxSecond || !std::isfinite(tolerance) || tolerance < 0) return false;
+        std::vector<std::size_t> hits;
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const std::size_t first = index;
+                ForEachPoint(element, [&](const Point&) { ++index; });
+                if (layer.visible && HitTest(element, point, tolerance))
+                    for (std::size_t i = first; i < index; ++i) hits.push_back(i);
+            }
+        }
+        if (hits.empty()) return false;
+        selected_ = std::move(hits);
+        boxStart_.reset();
+        boxEnd_.reset();
+        return true;
+    }
+
+    // Rightward selection requires all element points inside; leftward selection requires any point inside.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
     MoveResult MoveClick(Point p) {
         switch (GetMoveStage()) {
@@ -94,6 +112,13 @@ public:
         }
         }
         return MoveResult::Rejected;
+    }
+
+    bool ElementSelected(const Element& element, std::size_t& pointIndex) const {
+        const auto first = pointIndex;
+        ForEachPoint(element, [&](const Point&) { ++pointIndex; });
+        const auto found = std::lower_bound(selected_.begin(), selected_.end(), first);
+        return found != selected_.end() && *found < pointIndex;
     }
 
     std::vector<Point> SelectedPoints() const {
@@ -339,13 +364,6 @@ private:
         return depth + 1;
     }
 
-    bool ElementSelected(const Element& element, std::size_t& pointIndex) const {
-        const auto first = pointIndex;
-        ForEachPoint(element, [&](const Point&) { ++pointIndex; });
-        const auto found = std::lower_bound(selected_.begin(), selected_.end(), first);
-        return found != selected_.end() && *found < pointIndex;
-    }
-
     bool ReplaceLayers(const Edit& edit, bool forward) {
         const auto& layers = forward ? edit.afterLayers : edit.beforeLayers;
         bool hidden = false;
@@ -382,16 +400,17 @@ private:
         for (const auto& layer : document_.layers) {
             for (const auto& element : layer.elements) {
                 const std::size_t first = i;
-                std::vector<bool> inside;
+                bool any = false;
+                bool all = true;
                 ForEachPoint(element, [&](const Point& p) {
-                    inside.push_back(p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
+                    const bool inside = p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+                    any = any || inside;
+                    all = all && inside;
                     ++i;
                 });
-                if (!layer.visible) continue;
-                const bool all = std::all_of(inside.begin(), inside.end(), [](bool in) { return in; });
-                const bool any = std::any_of(inside.begin(), inside.end(), [](bool in) { return in; });
-                for (std::size_t k = 0; k < inside.size(); ++k) {
-                    if (crossing ? (As<Group>(element) ? any : inside[k]) : all) selected.push_back(first + k);
+                if (layer.visible && i != first && (crossing ? any : all)) {
+                    for (std::size_t index = first; index < i; ++index)
+                        selected.push_back(index);
                 }
             }
         }
