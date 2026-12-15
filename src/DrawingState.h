@@ -76,7 +76,7 @@ public:
         return true;
     }
 
-    // Rightward selection requires all element points inside; leftward selection requires any point inside.
+    // Lines use their points; circles use their circumference for box selection.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
     MoveResult MoveClick(Point p) {
         switch (GetMoveStage()) {
@@ -308,6 +308,26 @@ public:
         return true;
     }
 
+    bool ConfirmCirclePoint(Point point) {
+        if (!pendingPoint_) {
+            if (DrawingLayerHidden() || !std::isfinite(point.x) || !std::isfinite(point.y)) return false;
+            pendingLayer_ = activeLayer_;
+            pendingPoint_ = point;
+            lastPoint_ = point;
+            return true;
+        }
+        const double radius = std::hypot(point.x - pendingPoint_->x, point.y - pendingPoint_->y);
+        if (DrawingLayerHidden() || !std::isfinite(radius) || radius < 1e-9 ||
+            !std::isfinite(pendingPoint_->x - radius) || !std::isfinite(pendingPoint_->x + radius) ||
+            !std::isfinite(pendingPoint_->y - radius) || !std::isfinite(pendingPoint_->y + radius)) return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{Circle{*pendingPoint_, radius}};
+        lastPoint_ = point;
+        Push(std::move(edit), false);
+        return true;
+    }
+
     bool ConfirmPolylinePoint(Point point) {
         if (pendingPolyline_.empty()) {
             if (DrawingLayerHidden()) return false;
@@ -414,15 +434,8 @@ private:
         for (const auto& layer : document_.layers) {
             for (const auto& element : layer.elements) {
                 const std::size_t first = i;
-                bool any = false;
-                bool all = true;
-                ForEachPoint(element, [&](const Point& p) {
-                    const bool inside = p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
-                    any = any || inside;
-                    all = all && inside;
-                    ++i;
-                });
-                if (layer.visible && i != first && (crossing ? any : all)) {
+                ForEachPoint(element, [&](const Point&) { ++i; });
+                if (layer.visible && i != first && ElementInBox(element, minX, minY, maxX, maxY, crossing)) {
                     for (std::size_t index = first; index < i; ++index)
                         selected.push_back(index);
                 }

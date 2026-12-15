@@ -25,6 +25,7 @@ enum {
     ID_Snap = wxID_HIGHEST + 1,
     ID_Line,
     ID_Polyline,
+    ID_Circle,
     ID_Move,
     ID_Group,
     ID_Ungroup,
@@ -46,7 +47,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Move };
+enum class ToolIcon { Line, Polyline, Circle, Move, Group, Ungroup };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -67,6 +68,38 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLine(hi, c, hi - a, c - a); dc.DrawLine(hi, c, hi - a, c + a);
             dc.DrawLine(c, m, c - a, m + a); dc.DrawLine(c, m, c + a, m + a);
             dc.DrawLine(c, hi, c - a, hi - a); dc.DrawLine(c, hi, c + a, hi - a);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Circle) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawCircle(size / 2, size / 2, (hi - m) / 2);
+            dc.SetBrush(*wxBLACK_BRUSH);
+            dc.DrawRectangle(size / 2 - dot / 2, size / 2 - dot / 2, dot, dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Group || icon == ToolIcon::Ungroup) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            const int box = std::max(3, size / 4);
+            const int y = size / 2 - box / 2;
+            if (icon == ToolIcon::Group) {
+                dc.DrawRectangle(m, y, box, box);
+                dc.DrawRectangle(size - m - box, y, box, box);
+                dc.DrawRectangle(m / 2, m / 2, size - m, size - m);
+            } else {
+                dc.DrawRectangle(m / 2, y, box, box);
+                dc.DrawRectangle(size - m / 2 - box, y, box, box);
+                const int centre = size / 2, arrow = std::max(2, size / 8);
+                dc.DrawLine(centre, y - arrow, centre, m / 2);
+                dc.DrawLine(centre, m / 2, centre - arrow, m / 2 + arrow);
+                dc.DrawLine(centre, m / 2, centre + arrow, m / 2 + arrow);
+                dc.DrawLine(centre, y + box + arrow, centre, size - m / 2);
+                dc.DrawLine(centre, size - m / 2, centre - arrow, size - m / 2 - arrow);
+                dc.DrawLine(centre, size - m / 2, centre + arrow, size - m / 2 - arrow);
+            }
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -103,6 +136,14 @@ void vector2::DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int h
     draw();
 }
 
+void vector2::DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale) {
+    const double radius = std::hypot(candidate.x - centre.x, candidate.y - centre.y) * scale;
+    if (radius <= 0 || !std::isfinite(radius)) return;
+    auto path = gc.CreatePath();
+    path.AddCircle(offsetX + centre.x * scale, offsetY + centre.y * scale, radius);
+    gc.StrokePath(path);
+}
+
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                                    const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
     const auto& doc = state.GetDocument();
@@ -117,6 +158,10 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
             path.MoveToPoint(x(polyline->points[0].x), y(polyline->points[0].y));
             for (std::size_t i = 1; i < polyline->points.size(); ++i)
                 path.AddLineToPoint(x(polyline->points[i].x), y(polyline->points[i].y));
+            gc.StrokePath(path);
+        } else if (const auto* circle = As<Circle>(element)) {
+            auto path = gc.CreatePath();
+            path.AddCircle(x(circle->centre.x), y(circle->centre.y), circle->radius * scale);
             gc.StrokePath(path);
         } else {
             for (const auto& child : std::get<Group>(element.shape).children) draw(child);
@@ -186,6 +231,7 @@ MainFrame::MainFrame()
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
+    draw->AppendCheckItem(ID_Circle, "&Circle\tC");
     auto* view = new wxMenu;
     view->AppendCheckItem(ID_ViewMode, "&View mode\tV");
     view->AppendSeparator();
@@ -232,9 +278,15 @@ MainFrame::MainFrame()
         wxNullBitmap, "Line (L)");
     palette_->AddCheckTool(ID_Polyline, "Polyline", MakeToolIcon(ToolIcon::Polyline, iconSize),
         wxNullBitmap, "Polyline (P)");
+    palette_->AddCheckTool(ID_Circle, "Circle", MakeToolIcon(ToolIcon::Circle, iconSize),
+        wxNullBitmap, "Circle (C): choose the centre, then the radius");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
         wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
+    palette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
+        wxNullBitmap, "Group (G): select objects, then click to create a group");
+    palette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
+        wxNullBitmap, "Ungroup (Shift+G): select groups, then click to release them");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
 
@@ -277,6 +329,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnRedo, this, wxID_REDO);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Circle); }, ID_Circle);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
@@ -305,6 +358,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::View); }, ID_ViewMode);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Circle); }, ID_Circle);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
@@ -430,7 +484,10 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_ViewMode, mode_ == Mode::View);
     palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
     palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
+    palette_->ToggleTool(ID_Circle, mode_ == Mode::Circle);
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
+    palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
+    palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();
@@ -445,12 +502,14 @@ void MainFrame::UpdateInformation() {
                 ? "Group: click to create the group. Esc cancels."
                 : "Group: click objects; double-click to finish, or select with a box. Esc cancels.")
         : IsUngroupMode()
-            ? "Ungroup: click groups; double-click to finish, or select with a box. Esc cancels."
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Ungroup: click to release the selected groups. Esc cancels."
+                : "Ungroup: click groups; double-click to finish, or select with a box. Esc cancels.")
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
                 ? "Move: click objects; double-click to finish, or select with a box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
-                    ? "Move: right selects fully enclosed objects; left selects objects with any point inside."
+                    ? "Move: right encloses objects; left selects points or circle circumferences in the box."
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
@@ -458,6 +517,9 @@ void MainFrame::UpdateInformation() {
             ? (state_.PendingPolyline().empty()
                 ? "Polyline: choose the start point."
                 : "Polyline: click for points; double-click to finish. Esc cancels.")
+        : IsCircleMode()
+            ? (state_.PendingPoint() ? "Circle: choose a point on the circumference. Esc cancels."
+                                     : "Circle: choose the centre.")
             : state_.PendingPoint()
                 ? "Line: choose the endpoint. Esc cancels the line."
                 : "Line: choose the start point. Wheel scrolls; Ctrl+wheel zooms.");
@@ -680,7 +742,7 @@ void DrawingCanvas::UpdateScrollbars() {
     };
     for (const auto& layer : document.layers) {
         if (!layer.visible) continue;
-        for (const auto& element : layer.elements) vector2::ForEachPoint(element, include);
+        for (const auto& element : layer.elements) vector2::ForEachExtentPoint(element, include);
     }
     for (const auto& point : frame_->State().PendingPolyline()) include(point);
     auto update = [this](int orientation, int pixels, double offset, double low, double high, ScrollAxis& axis) {
@@ -737,7 +799,11 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     if (frame_->State().PendingPoint() && candidate_) {
         const auto& start = *frame_->State().PendingPoint();
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
-        gc->StrokeLine(x(start.x), y(start.y), x(candidate_->x), y(candidate_->y));
+        if (frame_->IsCircleMode()) {
+            vector2::DrawCirclePreview(*gc, start, *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
+        } else {
+            gc->StrokeLine(x(start.x), y(start.y), x(candidate_->x), y(candidate_->y));
+        }
     }
     if (frame_->State().LastPoint()) {
         const auto& point = *frame_->State().LastPoint();
@@ -792,9 +858,6 @@ void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
         wxBell();
     } else if (result == vector2::MoveResult::EmptySelection) {
         frame_->SetNotice("Nothing selected. Click objects or choose another selection box.");
-    } else if (result == vector2::MoveResult::Accepted && frame_->IsUngroupMode() &&
-               frame_->State().GetMoveStage() == vector2::MoveStage::From) {
-        CompleteGrouping();
     }
 }
 
@@ -808,7 +871,8 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
-        if (frame_->IsGroupMode() && frame_->State().GetMoveStage() == vector2::MoveStage::From) {
+        if ((frame_->IsGroupMode() || frame_->IsUngroupMode()) &&
+            frame_->State().GetMoveStage() == vector2::MoveStage::From) {
             CompleteGrouping();
             UpdateScrollbars();
             frame_->UpdateInformation();
@@ -832,6 +896,8 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     bool accepted;
     if (frame_->IsPolylineMode())
         accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
+    else if (frame_->IsCircleMode())
+        accepted = frame_->State().ConfirmCirclePoint(*candidate_);
     else
         accepted = frame_->State().ConfirmPoint(*candidate_);
     if (!accepted) {

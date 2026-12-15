@@ -383,6 +383,123 @@ int main() {
               "segment hit test handles endpoints and zero-length geometry");
     }
 
+    {
+        vector2::DrawingState circles;
+        Check(circles.ConfirmCirclePoint({10, 20}) && circles.PendingPoint() && !circles.IsModified(),
+              "circle centre begins an uncommitted preview");
+        Check(!circles.ConfirmCirclePoint({10, 20}) && circles.PendingPoint() && !circles.IsModified(),
+              "zero radius is rejected without discarding the centre");
+        Check(circles.ConfirmCirclePoint({13, 24}) && !circles.PendingPoint() && circles.IsModified(),
+              "radius point creates circle in one edit");
+        const auto* circle = vector2::As<vector2::Circle>(circles.GetDocument().layers[0].elements[0]);
+        Check(circle && circle->centre.x == 10 && circle->centre.y == 20 && circle->radius == 5,
+              "circle preserves centre and Euclidean radius");
+        circles.Undo();
+        Check(circles.GetDocument().layers[0].elements.empty() && !circles.IsModified(), "undo circle creation");
+        circles.Redo();
+        Check(vector2::As<vector2::Circle>(circles.GetDocument().layers[0].elements[0])->radius == 5, "redo circle creation");
+        Check(!circles.SelectTouch({10, 20}, 0.1) && circles.SelectTouch({13, 24}, 0.1) && circles.FinishSelection(),
+              "touch selects circumference but not empty interior");
+        circles.MoveClick({0, 0});
+        const auto preview = circles.MovedPreview({2, 3});
+        const auto* previewCircle = preview.empty() ? nullptr : vector2::As<vector2::Circle>(preview[0]);
+        Check(previewCircle && previewCircle->centre.x == 12 && previewCircle->centre.y == 23 && previewCircle->radius == 5,
+              "move preview translates circle without changing radius");
+        Check(circles.MoveClick({2, 3}) == vector2::MoveResult::Done, "move circle");
+        circle = vector2::As<vector2::Circle>(circles.GetDocument().layers[0].elements[0]);
+        Check(circle && circle->centre.x == 12 && circle->centre.y == 23 && circle->radius == 5, "move preserves radius");
+        circles.Undo();
+        Check(vector2::As<vector2::Circle>(circles.GetDocument().layers[0].elements[0])->centre.x == 10, "undo circle move");
+        circles.Redo();
+        Check(vector2::As<vector2::Circle>(circles.GetDocument().layers[0].elements[0])->centre.x == 12, "redo circle move");
+        circles.Cancel();
+        circles.MoveClick({8, 19});
+        Check(circles.MoveClick({16, 27}) == vector2::MoveResult::EmptySelection, "window containing centre but not whole circle misses");
+        circles.MoveClick({7, 18});
+        Check(circles.MoveClick({17, 28}) == vector2::MoveResult::Accepted, "window touching circle bounds selects circle");
+        circles.Cancel();
+        circles.MoveClick({13, 24});
+        Check(circles.MoveClick({11, 22}) == vector2::MoveResult::EmptySelection, "crossing box inside circle misses circumference");
+        circles.MoveClick({18, 24});
+        Check(circles.MoveClick({16, 22}) == vector2::MoveResult::Accepted, "crossing box touching circumference selects circle");
+        circles.Cancel();
+        circles.SetLayerVisible(0, false);
+        Check(!circles.SelectTouch({17, 23}, 1) && !circles.ConfirmCirclePoint({1, 1}), "hidden layer cannot be selected or drawn");
+        circles.SetLayerVisible(0, true);
+        circles.ConfirmCirclePoint({1, 1});
+        circles.SetLayerVisible(0, false);
+        Check(!circles.ConfirmCirclePoint({2, 1}) && circles.PendingPoint(), "hidden drawing layer keeps pending centre");
+        circles.SetLayerVisible(0, true);
+        circles.Cancel();
+        Check(!circles.PendingPoint(), "cancel discards circle centre");
+        circles.AddLayer("Top");
+        Check(circles.ConfirmCirclePoint({40, 40}), "start circle on top layer");
+        circles.SetActiveLayer(0);
+        Check(circles.ConfirmCirclePoint({43, 40}) && circles.GetDocument().layers[1].elements.size() == 1 &&
+              vector2::As<vector2::Circle>(circles.GetDocument().layers[1].elements[0]),
+              "circle stays on the layer where its centre was set");
+
+        vector2::Document grouped;
+        vector2::Group group;
+        group.children.push_back(vector2::Element{vector2::Circle{{10, 20}, 5}});
+        group.children.push_back(vector2::Element{vector2::Line{{30, 20}, {40, 20}}});
+        grouped.layers[0].elements.push_back(vector2::Element{std::move(group)});
+        circles.Reset(grouped);
+        Check(circles.SelectTouch({15, 20}, 0.01) && circles.SelectedPoints().size() == 3 && circles.FinishSelection(),
+              "touching a circle selects the entire group");
+        Check(circles.UngroupSelection() == vector2::GroupResult::Done && circles.GetDocument().layers[0].elements.size() == 2,
+              "ungroup preserves circle geometry");
+        circles.MoveClick({5, 15});
+        circles.MoveClick({40, 25});
+        Check(circles.GroupSelection() == vector2::GroupResult::Done &&
+              vector2::As<vector2::Group>(circles.GetDocument().layers[0].elements[0]),
+              "group circle and line together");
+        Check(circles.SelectTouch({15, 20}, 0.1) && circles.FinishSelection(), "select circle within newly created group");
+        circles.MoveClick({0, 0});
+        circles.MoveClick({2, 3});
+        const auto* movedGroup = vector2::As<vector2::Group>(circles.GetDocument().layers[0].elements[0]);
+        const auto* groupedCircle = movedGroup ? vector2::As<vector2::Circle>(movedGroup->children[0]) : nullptr;
+        Check(groupedCircle && groupedCircle->centre.x == 12 && groupedCircle->centre.y == 23 && groupedCircle->radius == 5,
+              "moving a group translates its circle without changing radius");
+        circles.Undo();
+        circles.Undo();
+        circles.Undo();
+        circles.MoveClick({16, 21});
+        Check(circles.MoveClick({14, 19}) == vector2::MoveResult::Accepted && circles.SelectedPoints().size() == 3,
+              "crossing box touching grouped circle selects whole group");
+        circles.Cancel();
+        circles.MoveClick({9, 19});
+        Check(circles.MoveClick({41, 21}) == vector2::MoveResult::EmptySelection,
+              "window cannot select a group with a partially enclosed circle");
+
+        wxString circlePath = wxFileName::CreateTempFileName("vector2-circle");
+        Check(!circlePath.empty(), "create circle SVG fixture");
+        if (!circlePath.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(grouped, circlePath, error) && vector2::LoadSvg(circlePath, loaded, error), "round-trip nested circle SVG");
+            const auto* loadedGroup = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Group>(loaded.layers[0].elements[0]);
+            const auto* loadedCircle = loadedGroup && !loadedGroup->children.empty() ? vector2::As<vector2::Circle>(loadedGroup->children[0]) : nullptr;
+            Check(loadedCircle && loadedCircle->centre.x == 10 && loadedCircle->centre.y == 20 && loadedCircle->radius == 5,
+                  "round-trip preserves nested circle values");
+            wxString svg;
+            wxFile saved(circlePath);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read circle SVG fixture");
+            saved.Close();
+            Check(svg.Contains("<circle") && svg.Contains("fill=\"none\""), "SVG circle is unfilled");
+            wxString invalidSvg = svg;
+            Check(invalidSvg.Replace("r=\"5\"", "r=\"0\"") == 1, "replace circle radius in fixture");
+            wxFile bad(circlePath, wxFile::write);
+            Check(bad.IsOpened() && bad.Write(invalidSvg), "write invalid circle SVG");
+            bad.Close();
+            Check(!vector2::LoadSvg(circlePath, loaded, error) && !error.empty(), "reject zero-radius SVG circle");
+            vector2::Document invalid = grouped;
+            std::get<vector2::Circle>(std::get<vector2::Group>(invalid.layers[0].elements[0].shape).children[0].shape).radius = -1;
+            Check(!vector2::SaveSvg(invalid, circlePath, error) && !error.empty(), "reject invalid circle on save");
+            Check(wxRemoveFile(circlePath), "remove circle SVG fixture");
+        }
+    }
+
     vector2::Document original;
     original.pageWidthMm = 210;
     original.pageHeightMm = 297;

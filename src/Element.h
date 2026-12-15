@@ -22,6 +22,11 @@ struct Polyline {
     std::vector<Point> points;
 };
 
+struct Circle {
+    Point centre;
+    double radius = 0;
+};
+
 struct Element;
 
 // A group nests any elements. A symbol is a group copied from a library.
@@ -30,7 +35,7 @@ struct Group {
 };
 
 struct Element {
-    std::variant<Line, Polyline, Group> shape;
+    std::variant<Line, Polyline, Group, Circle> shape;
 };
 
 template <class F>
@@ -40,6 +45,8 @@ void ForEachPoint(const Element& element, F&& visit) {
         visit(line->end);
     } else if (const auto* polyline = std::get_if<Polyline>(&element.shape)) {
         for (const auto& point : polyline->points) visit(point);
+    } else if (const auto* circle = std::get_if<Circle>(&element.shape)) {
+        visit(circle->centre);
     } else {
         for (const auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
     }
@@ -52,6 +59,8 @@ void ForEachPoint(Element& element, F&& visit) {
         visit(line->end);
     } else if (auto* polyline = std::get_if<Polyline>(&element.shape)) {
         for (auto& point : polyline->points) visit(point);
+    } else if (auto* circle = std::get_if<Circle>(&element.shape)) {
+        visit(circle->centre);
     } else {
         for (auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
     }
@@ -77,9 +86,53 @@ inline bool HitTest(const Element& element, Point point, double tolerance) {
             if (SegmentHit(point, polyline->points[i - 1], polyline->points[i], tolerance)) return true;
         return false;
     }
+    if (const auto* circle = As<Circle>(element))
+        return std::abs(std::hypot(point.x - circle->centre.x, point.y - circle->centre.y) - circle->radius) <= tolerance;
     for (const auto& child : std::get<Group>(element.shape).children)
         if (HitTest(child, point, tolerance)) return true;
     return false;
+}
+
+template <class F>
+void ForEachExtentPoint(const Element& element, F&& visit) {
+    if (const auto* circle = As<Circle>(element)) {
+        visit(Point{circle->centre.x - circle->radius, circle->centre.y - circle->radius});
+        visit(Point{circle->centre.x + circle->radius, circle->centre.y + circle->radius});
+    } else if (const auto* group = As<Group>(element)) {
+        for (const auto& child : group->children) ForEachExtentPoint(child, visit);
+    } else {
+        ForEachPoint(element, visit);
+    }
+}
+
+inline bool ElementInBox(const Element& element, double minX, double minY, double maxX, double maxY, bool crossing) {
+    if (const auto* circle = As<Circle>(element)) {
+        const auto& c = circle->centre;
+        const double r = circle->radius;
+        if (!crossing)
+            return c.x - r >= minX && c.x + r <= maxX && c.y - r >= minY && c.y + r <= maxY;
+        const double nearest = std::hypot(c.x - std::clamp(c.x, minX, maxX), c.y - std::clamp(c.y, minY, maxY));
+        const double farthest = std::hypot(std::max(std::abs(c.x - minX), std::abs(c.x - maxX)),
+                                           std::max(std::abs(c.y - minY), std::abs(c.y - maxY)));
+        return nearest <= r && farthest >= r;
+    }
+    if (const auto* group = As<Group>(element)) {
+        if (group->children.empty()) return false;
+        for (const auto& child : group->children) {
+            const bool inside = ElementInBox(child, minX, minY, maxX, maxY, crossing);
+            if (crossing && inside) return true;
+            if (!crossing && !inside) return false;
+        }
+        return !crossing;
+    }
+    bool any = false, all = true, found = false;
+    ForEachPoint(element, [&](const Point& p) {
+        const bool inside = p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+        found = true;
+        any = any || inside;
+        all = all && inside;
+    });
+    return found && (crossing ? any : all);
 }
 
 template <class T>

@@ -42,6 +42,10 @@ bool IsValidElement(const Element& element, int depth)
         }
         return true;
     }
+    if (const auto* circle = As<Circle>(element))
+        return IsFinite(circle->centre) && std::isfinite(circle->radius) && circle->radius > 0 &&
+               std::isfinite(circle->centre.x - circle->radius) && std::isfinite(circle->centre.x + circle->radius) &&
+               std::isfinite(circle->centre.y - circle->radius) && std::isfinite(circle->centre.y + circle->radius);
     const auto& group = std::get<Group>(element.shape);
     if (group.children.empty() || depth >= MaxGroupDepth) return false;
     for (const auto& child : group.children) {
@@ -203,6 +207,13 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         }
         node->AddAttribute("points", points);
         node->AddAttribute("fill", "none");
+    } else if (const auto* circle = As<Circle>(element)) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "circle");
+        parent->AddChild(node);
+        node->AddAttribute("cx", FormatNumber(circle->centre.x));
+        node->AddAttribute("cy", FormatNumber(circle->centre.y));
+        node->AddAttribute("r", FormatNumber(circle->radius));
+        node->AddAttribute("fill", "none");
     } else {
         auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "g");
         parent->AddChild(node);
@@ -245,6 +256,16 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             if (!ParsePolylinePoints(node->GetAttribute("points"), polyline))
                 return Fail(error, "Invalid SVG polyline coordinates.");
             out.push_back(Element{std::move(polyline)});
+        } else if (node->GetName() == "circle" && HasOnlyAttributes(node, {"cx", "cy", "r", "fill"}) &&
+                   node->GetAttribute("fill") == "none") {
+            Circle circle;
+            if (!ParseNumber(node->GetAttribute("cx"), circle.centre.x) ||
+                !ParseNumber(node->GetAttribute("cy"), circle.centre.y) ||
+                !ParseNumber(node->GetAttribute("r"), circle.radius) || circle.radius <= 0 ||
+                !std::isfinite(circle.centre.x - circle.radius) || !std::isfinite(circle.centre.x + circle.radius) ||
+                !std::isfinite(circle.centre.y - circle.radius) || !std::isfinite(circle.centre.y + circle.radius))
+                return Fail(error, "Invalid SVG circle coordinates or radius.");
+            out.push_back(Element{circle});
         } else {
             return Fail(error, "Unsupported SVG content or drawing attributes.");
         }

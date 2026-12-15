@@ -2,6 +2,7 @@
 
 #include <wx/dcmemory.h>
 #include <wx/iconbndl.h>
+#include <wx/toolbar.h>
 
 #include <cmath>
 #include <iostream>
@@ -69,6 +70,21 @@ wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vecto
             vector2::DrawDocumentElements(*gc, state, !groupMode, groupMode, candidate, 10, 10, 4);
             vector2::DrawSelectionBox(*gc, state, candidate, 10, 10, 4);
         } else Check(false, "create move graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
+wxImage RenderCirclePreview() {
+    wxBitmap bitmap(100, 100);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            gc->SetPen(wxPen(*wxBLACK, 2));
+            vector2::DrawCirclePreview(*gc, {10, 10}, {15, 10}, 10, 10, 4);
+        } else Check(false, "create circle preview graphics context");
     }
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
@@ -159,6 +175,20 @@ int main(int argc, char** argv) {
         Check(preview.GetRed(10, 30) == 255 && preview.GetGreen(10, 30) == 255 && preview.GetBlue(10, 30) == 255,
               "move preview does not draw a from-to guide line");
     }
+    vector2::Document circleDocument;
+    circleDocument.drawingScale = 4;
+    circleDocument.layers[0].elements.push_back(vector2::Element{vector2::Circle{{10, 10}, 5}});
+    vector2::DrawingState circleRender;
+    circleRender.Reset(circleDocument);
+    const wxImage circleNormal = RenderMove(circleRender);
+    const wxImage circlePreview = RenderCirclePreview();
+    Check(circleNormal.IsOk() && circlePreview.IsOk() && circleNormal.GetRed(50, 30) < 230 &&
+          circleNormal.GetRed(50, 50) == 255 && circlePreview.GetRed(50, 30) < 230 &&
+          circlePreview.GetRed(50, 50) == 255, "circle and preview render an unfilled circumference");
+    Check(circleRender.SelectTouch({15, 10}, 0.1), "select circle for rendering");
+    const wxImage circleSelected = RenderMove(circleRender);
+    Check(circleSelected.IsOk() && circleSelected.GetRed(50, 30) > circleNormal.GetRed(50, 30) &&
+          circleSelected.GetRed(50, 30) < 230, "selected circle renders in thin grey");
     const wxImage visible = RenderGrid(vector2::GridMode::Visible);
     const wxImage hidden = RenderGrid(vector2::GridMode::Hidden);
     Check(visible.IsOk() && hidden.IsOk(), "render grid bitmaps");
@@ -397,8 +427,28 @@ int main(int argc, char** argv) {
             const int groupId = frame->GetMenuBar()->FindMenuItem("Edit", "Group");
             const int ungroupId = frame->GetMenuBar()->FindMenuItem("Edit", "Ungroup");
             Check(groupId != wxNOT_FOUND && ungroupId != wxNOT_FOUND, "find grouping commands");
+            wxToolBar* editPalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(groupId) && toolbar->FindById(ungroupId)) editPalette = toolbar;
+            }
+            Check(editPalette != nullptr, "group and ungroup tools are present on the edit palette");
             wxCommandEvent group(wxEVT_MENU, groupId);
+            if (editPalette) {
+                wxCommandEvent groupTool(wxEVT_TOOL, groupId);
+                groupTool.SetEventObject(editPalette);
+                editPalette->GetEventHandler()->ProcessEvent(groupTool);
+                Check(frame->IsGroupMode() && editPalette->GetToolState(groupId) && !editPalette->GetToolState(ungroupId),
+                      "group palette tool activates and displays group mode");
+                wxCommandEvent ungroupTool(wxEVT_TOOL, ungroupId);
+                ungroupTool.SetEventObject(editPalette);
+                editPalette->GetEventHandler()->ProcessEvent(ungroupTool);
+                Check(frame->IsUngroupMode() && editPalette->GetToolState(ungroupId) && !editPalette->GetToolState(groupId),
+                      "ungroup palette tool activates and displays ungroup mode");
+            }
             frame->GetEventHandler()->ProcessEvent(group);
+            Check(!editPalette || (editPalette->GetToolState(groupId) && !editPalette->GetToolState(ungroupId)),
+                  "menu group command updates the palette state");
             frame->State().MarkSaved();
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
             Mouse(canvas, wxEVT_MOTION, 420, 210);
@@ -455,12 +505,44 @@ int main(int argc, char** argv) {
                   "a click confirms a drag selection and creates a group");
             wxCommandEvent ungroup(wxEVT_MENU, ungroupId);
             frame->GetEventHandler()->ProcessEvent(ungroup);
+            Check(!editPalette || (editPalette->GetToolState(ungroupId) && !editPalette->GetToolState(groupId)),
+                  "menu ungroup command updates the palette state");
+            frame->State().MarkSaved();
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
             Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
             Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
             Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
-            Check(frame->IsUngroupMode() && frame->State().GetDocument().layers[0].elements.size() == 2,
-                  "ungroup menu and two-click selection release the group");
+            Check(frame->IsUngroupMode() && frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 4 && !frame->State().IsModified() &&
+                  frame->State().GetDocument().layers[0].elements.size() == 1,
+                  "two-click box selects group without ungrouping or modifying the document");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().SelectedPoints().empty() && !frame->State().IsModified() &&
+                  frame->State().GetDocument().layers[0].elements.size() == 1,
+                  "escape cancels ungroup after selection");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && !frame->State().IsModified(),
+                  "drag selection also waits for ungroup confirmation");
+            frame->GetEventHandler()->ProcessEvent(group);
+            Check(frame->IsGroupMode() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                  frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
+                  "switching tools cancels pending ungroup confirmation");
+            frame->GetEventHandler()->ProcessEvent(ungroup);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_MOTION, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            frame->State().SetLayerVisible(0, false);
+            Check(frame->State().SelectedPoints().size() == 4 && !frame->State().IsModified(),
+                  "hiding a layer retains the selected group awaiting confirmation");
+            frame->State().SetLayerVisible(0, true);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().IsModified() &&
+                  frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "confirmation click releases the selected group");
             frame->State().MarkSaved();
             frame->GetEventHandler()->ProcessEvent(move);
             Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
@@ -546,8 +628,13 @@ int main(int argc, char** argv) {
                   "single click selects group without ungrouping");
             Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 180);
             Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                  frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 1,
+                  "double-click completes ungroup selection but waits for confirmation");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
             Check(frame->State().GetDocument().layers[0].elements.size() == 2,
-                  "double-click completes selection and ungroups");
+                  "confirmation click ungroups the touched group");
             frame->GetEventHandler()->ProcessEvent(undo);
             Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
                   vector2::As<vector2::Group>(frame->State().GetDocument().layers[0].elements[0]), "undo direct ungrouping");
@@ -645,6 +732,65 @@ int main(int argc, char** argv) {
         canvas->GetEventHandler()->ProcessEvent(release);
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate() && canvas->Candidate()->y > beforeThumb.y, "scrollbar thumb drag moves viewport");
+
+        frame->State().Reset();
+        canvas->FitPage();
+        wxCommandEvent noSnap(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
+        noSnap.SetInt(0);
+        frame->GetEventHandler()->ProcessEvent(noSnap);
+        const int circleId = frame->GetMenuBar()->FindMenuItem("Draw", "Circle");
+        Check(circleId != wxNOT_FOUND, "circle drawing menu exists");
+        wxToolBar* circlePalette = nullptr;
+        for (auto* child : frame->GetChildren()) {
+            auto* toolbar = dynamic_cast<wxToolBar*>(child);
+            if (toolbar && toolbar->FindById(circleId)) circlePalette = toolbar;
+        }
+        Check(circlePalette != nullptr, "circle tool exists on palette");
+        if (circlePalette) {
+            wxCommandEvent circleTool(wxEVT_TOOL, circleId);
+            circleTool.SetEventObject(circlePalette);
+            circlePalette->GetEventHandler()->ProcessEvent(circleTool);
+        }
+        Check(frame->IsCircleMode() && circlePalette && circlePalette->GetToolState(circleId), "circle palette selects mode");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
+        const auto centre = frame->State().PendingPoint();
+        Check(centre && !frame->State().IsModified(), "circle centre starts preview without document edit");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
+        Check(frame->State().PendingPoint() && !frame->State().IsModified(), "zero-radius click leaves circle pending");
+        Mouse(canvas, wxEVT_MOTION, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 450, 250);
+        const auto& circleElements = frame->State().GetDocument().layers[0].elements;
+        const auto* circle = circleElements.empty() ? nullptr : vector2::As<vector2::Circle>(circleElements[0]);
+        Check(circle && centre && std::abs(circle->centre.x - centre->x) < 1e-8 &&
+              std::abs(circle->radius - 50 / canvas->ZoomFactor()) < 1e-8 && !frame->State().PendingPoint(),
+              "second click commits radius from pointer distance");
+        frame->GetEventHandler()->ProcessEvent(undo);
+        Check(frame->State().GetDocument().layers[0].elements.empty(), "undo removes circle");
+        frame->GetEventHandler()->ProcessEvent(redo);
+        Check(frame->State().GetDocument().layers[0].elements.size() == 1, "redo restores circle");
+        wxCommandEvent moveCircle(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Edit", "Move"));
+        frame->GetEventHandler()->ProcessEvent(moveCircle);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_DCLICK, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 450, 250);
+        Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 1,
+              "circle circumference can be directly selected for move");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+        Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 510, 310);
+        Mouse(canvas, wxEVT_LEFT_UP, 510, 310);
+        circle = vector2::As<vector2::Circle>(frame->State().GetDocument().layers[0].elements[0]);
+        Check(circle && centre && std::abs(circle->centre.x - centre->x - 10 / canvas->ZoomFactor()) < 1e-8,
+              "move translates selected circle");
+        wxCommandEvent circleMenu(wxEVT_MENU, circleId);
+        frame->GetEventHandler()->ProcessEvent(circleMenu);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        canvas->GetEventHandler()->ProcessEvent(escape);
+        Check(frame->IsCircleMode() && !frame->State().PendingPoint(), "escape cancels pending circle");
     }
     frame->State().Reset();
     frame->Destroy();
