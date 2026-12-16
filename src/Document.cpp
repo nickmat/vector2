@@ -36,9 +36,12 @@ bool IsValidElement(const Element& element, int depth)
 {
     if (const auto* line = As<Line>(element))
         return IsFinite(line->start) && IsFinite(line->end);
-    if (const auto* polyline = As<Polyline>(element)) {
-        if (polyline->points.size() < 2) return false;
-        for (const auto& point : polyline->points) {
+    const auto* polyline = As<Polyline>(element);
+    const auto* polygon = As<Polygon>(element);
+    if (polyline || polygon) {
+        const auto& points = polyline ? polyline->points : polygon->points;
+        if (points.size() < 2) return false;
+        for (const auto& point : points) {
             if (!IsFinite(point)) return false;
         }
         return true;
@@ -172,7 +175,7 @@ bool ParseViewBox(const wxString& text, double (&values)[4])
     return pos == text.length();
 }
 
-bool ParsePolylinePoints(const wxString& text, Polyline& polyline)
+bool ParsePolylinePoints(const wxString& text, std::vector<Point>& points)
 {
     size_t pos = 0;
     while (pos < text.length()) {
@@ -187,9 +190,9 @@ bool ParsePolylinePoints(const wxString& text, Polyline& polyline)
         const size_t yStart = pos;
         while (pos < text.length() && !IsWhitespace(text[pos])) ++pos;
         if (!ParseNumber(text.Mid(yStart, pos - yStart), point.y)) return false;
-        polyline.points.push_back(point);
+        points.push_back(point);
     }
-    return polyline.points.size() >= 2;
+    return points.size() >= 2;
 }
 
 wxString ArcPath(const ArcGeometry& arc)
@@ -265,11 +268,13 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         node->AddAttribute("y1", FormatNumber(line->start.y));
         node->AddAttribute("x2", FormatNumber(line->end.x));
         node->AddAttribute("y2", FormatNumber(line->end.y));
-    } else if (const auto* polyline = As<Polyline>(element)) {
-        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "polyline");
+    } else if (As<Polyline>(element) || As<Polygon>(element)) {
+        const auto* polyline = As<Polyline>(element);
+        const auto& vertices = polyline ? polyline->points : As<Polygon>(element)->points;
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, polyline ? "polyline" : "polygon");
         parent->AddChild(node);
         wxString points;
-        for (const auto& point : polyline->points) {
+        for (const auto& point : vertices) {
             if (!points.empty()) points += " ";
             points += FormatNumber(point.x) + "," + FormatNumber(point.y);
         }
@@ -372,12 +377,13 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
                 !ParseNumber(node->GetAttribute("y2"), line.end.y))
                 return Fail(error, "Invalid SVG line coordinates.");
             out.push_back(Element{line});
-        } else if (node->GetName() == "polyline" && HasOnlyAttributes(node, {"points", "fill"}) &&
-                   node->GetAttribute("fill") == "none") {
-            Polyline polyline;
-            if (!ParsePolylinePoints(node->GetAttribute("points"), polyline))
-                return Fail(error, "Invalid SVG polyline coordinates.");
-            out.push_back(Element{std::move(polyline)});
+        } else if ((node->GetName() == "polyline" || node->GetName() == "polygon") &&
+                   HasOnlyAttributes(node, {"points", "fill"}) && node->GetAttribute("fill") == "none") {
+            std::vector<Point> points;
+            if (!ParsePolylinePoints(node->GetAttribute("points"), points))
+                return Fail(error, "Invalid SVG polyline or polygon coordinates.");
+            if (node->GetName() == "polygon") out.push_back(Element{Polygon{std::move(points)}});
+            else out.push_back(Element{Polyline{std::move(points)}});
         } else if (node->GetName() == "circle" && HasOnlyAttributes(node, {"cx", "cy", "r", "fill"}) &&
                    node->GetAttribute("fill") == "none") {
             Circle circle;

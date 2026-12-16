@@ -14,6 +14,8 @@ namespace vector2 {
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
 void DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale);
+void DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point>& points, const std::optional<Point>& candidate,
+                         bool closed, double offsetX, double offsetY, double scale);
 void DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                           const std::optional<Point>& candidate, double offsetX, double offsetY, double scale);
 void DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
@@ -39,6 +41,7 @@ public:
     bool SnapEnabled() const { return snapEnabled_; }
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
+    bool IsPolygonMode() const { return mode_ == Mode::Polygon; }
     bool IsCircleMode() const { return mode_ == Mode::Circle; }
     bool IsCentreArcMode() const { return mode_ == Mode::CentreArc; }
     bool IsThreePointArcMode() const { return mode_ == Mode::ThreePointArc; }
@@ -51,7 +54,7 @@ public:
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
+    enum class Mode { View, Line, Polyline, Polygon, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

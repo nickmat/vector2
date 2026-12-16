@@ -26,6 +26,7 @@ enum {
     ID_Snap = wxID_HIGHEST + 1,
     ID_Line,
     ID_Polyline,
+    ID_Polygon,
     ID_Circle,
     ID_CentreArc,
     ID_ThreePointArc,
@@ -52,7 +53,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
+enum class ToolIcon { Line, Polyline, Polygon, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -65,6 +66,15 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
         dc.SetBrush(*wxBLACK_BRUSH);
         const int m = size / 5, hi = size - m - 1;
         const int dot = std::max(2, size / 6);
+        if (icon == ToolIcon::Polygon) {
+            wxPoint points[] = {wxPoint(size / 2, m), wxPoint(hi, hi), wxPoint(m, hi), wxPoint(size / 2, m)};
+            dc.DrawLines(4, points);
+            for (int i = 0; i < 3; ++i)
+                dc.DrawRectangle(points[i].x - dot / 2, points[i].y - dot / 2, dot, dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
         if (icon == ToolIcon::Text) {
             dc.DrawLine(m, m, hi, m);
             dc.DrawLine(size / 2, m, size / 2, hi);
@@ -244,6 +254,18 @@ void DrawTextElement(wxGraphicsContext& gc, const vector2::Text& text, const wxC
 }
 }
 
+void vector2::DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point>& points, const std::optional<Point>& candidate,
+                                  bool closed, double offsetX, double offsetY, double scale) {
+    if (points.empty()) return;
+    auto path = gc.CreatePath();
+    const auto add = [&](Point p) { path.AddLineToPoint(offsetX + p.x * scale, offsetY + p.y * scale); };
+    path.MoveToPoint(offsetX + points[0].x * scale, offsetY + points[0].y * scale);
+    for (std::size_t i = 1; i < points.size(); ++i) add(points[i]);
+    if (candidate) add(*candidate);
+    if (closed && points.size() >= 2) path.CloseSubpath();
+    gc.StrokePath(path);
+}
+
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                                    const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
     const auto& doc = state.GetDocument();
@@ -253,12 +275,15 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
     std::function<void(const Element&)> draw = [&](const Element& element) {
         if (const auto* line = As<Line>(element)) {
             gc.StrokeLine(x(line->start.x), y(line->start.y), x(line->end.x), y(line->end.y));
-        } else if (const auto* polyline = As<Polyline>(element)) {
-            if (polyline->points.size() < 2) return;
+        } else if (As<Polyline>(element) || As<Polygon>(element)) {
+            const auto* polyline = As<Polyline>(element);
+            const auto& points = polyline ? polyline->points : As<Polygon>(element)->points;
+            if (points.size() < 2) return;
             auto path = gc.CreatePath();
-            path.MoveToPoint(x(polyline->points[0].x), y(polyline->points[0].y));
-            for (std::size_t i = 1; i < polyline->points.size(); ++i)
-                path.AddLineToPoint(x(polyline->points[i].x), y(polyline->points[i].y));
+            path.MoveToPoint(x(points[0].x), y(points[0].y));
+            for (std::size_t i = 1; i < points.size(); ++i)
+                path.AddLineToPoint(x(points[i].x), y(points[i].y));
+            if (!polyline) path.CloseSubpath();
             gc.StrokePath(path);
         } else if (const auto* circle = As<Circle>(element)) {
             auto path = gc.CreatePath();
@@ -340,6 +365,7 @@ MainFrame::MainFrame()
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
+    draw->AppendCheckItem(ID_Polygon, "P&olygon\tShift+P");
     draw->AppendCheckItem(ID_Circle, "&Circle\tC");
     draw->AppendCheckItem(ID_CentreArc, "Arc (centre)");
     draw->AppendCheckItem(ID_ThreePointArc, "Arc (3 point)");
@@ -391,6 +417,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Line (L)");
     palette_->AddCheckTool(ID_Polyline, "Polyline", MakeToolIcon(ToolIcon::Polyline, iconSize),
         wxNullBitmap, "Polyline (P)");
+    palette_->AddCheckTool(ID_Polygon, "Polygon", MakeToolIcon(ToolIcon::Polygon, iconSize),
+        wxNullBitmap, "Polygon (Shift+P): click vertices and double-click to close");
     palette_->AddCheckTool(ID_Circle, "Circle", MakeToolIcon(ToolIcon::Circle, iconSize),
         wxNullBitmap, "Circle (C): choose the centre, then the radius");
     palette_->AddCheckTool(ID_CentreArc, "Arc (centre)", MakeToolIcon(ToolIcon::CentreArc, iconSize),
@@ -448,6 +476,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnRedo, this, wxID_REDO);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polygon); }, ID_Polygon);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Circle); }, ID_Circle);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::CentreArc); }, ID_CentreArc);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::ThreePointArc); }, ID_ThreePointArc);
@@ -481,6 +510,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::View); }, ID_ViewMode);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polygon); }, ID_Polygon);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Circle); }, ID_Circle);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::CentreArc); }, ID_CentreArc);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::ThreePointArc); }, ID_ThreePointArc);
@@ -612,6 +642,7 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_ViewMode, mode_ == Mode::View);
     palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
     palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
+    palette_->ToggleTool(ID_Polygon, mode_ == Mode::Polygon);
     palette_->ToggleTool(ID_Circle, mode_ == Mode::Circle);
     palette_->ToggleTool(ID_CentreArc, mode_ == Mode::CentreArc);
     palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
@@ -638,7 +669,7 @@ void MainFrame::UpdateInformation() {
     const bool textEntryActive = IsTextMode() && state_.PendingText().has_value();
     if (textEntryActive != textEntryActive_) {
         const std::pair<int, const char*> labels[] = {
-            {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Circle, "&Circle\tC"},
+            {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"}, {ID_Circle, "&Circle\tC"},
             {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Group, "&Group\tG"},
             {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
@@ -669,6 +700,10 @@ void MainFrame::UpdateInformation() {
         : IsTextMode()
             ? (state_.PendingText() ? "Text: type, then press Enter to finish. Backspace deletes; Esc cancels."
                                     : "Text: choose the start of the baseline. Use Draw > Text font to change the font.")
+        : IsPolygonMode()
+            ? (state_.PendingPolyline().empty()
+                ? "Polygon: choose the start point."
+                : "Polygon: click for points; double-click to close. Esc cancels.")
         : IsPolylineMode()
             ? (state_.PendingPolyline().empty()
                 ? "Polyline: choose the start point."
@@ -946,20 +981,12 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
                       pixelsPerUnit_, FromDIP(2));
     vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(), frame_->IsGroupMode() || frame_->IsUngroupMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_);
-    auto strokePolyline = [&](const std::vector<vector2::Point>& points) {
-        if (points.size() < 2) return;
-        auto path = gc->CreatePath();
-        path.MoveToPoint(x(points[0].x), y(points[0].y));
-        for (size_t i = 1; i < points.size(); ++i) path.AddLineToPoint(x(points[i].x), y(points[i].y));
-        gc->StrokePath(path);
-    };
     if (frame_->IsSelectionMode())
         vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     const auto& pending = frame_->State().PendingPolyline();
     if (!pending.empty()) {
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
-        strokePolyline(pending);
-        if (candidate_) gc->StrokeLine(x(pending.back().x), y(pending.back().y), x(candidate_->x), y(candidate_->y));
+        vector2::DrawPolylinePreview(*gc, pending, candidate_, frame_->IsPolygonMode(), offsetX_, offsetY_, pixelsPerUnit_);
     }
     if (frame_->State().PendingText()) {
         const auto& text = *frame_->State().PendingText();
@@ -1085,7 +1112,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         text.bold = font.GetWeight() >= wxFONTWEIGHT_BOLD;
         text.italic = font.GetStyle() != wxFONTSTYLE_NORMAL;
         accepted = MeasureText(text) && frame_->State().BeginText(std::move(text));
-    } else if (frame_->IsPolylineMode())
+    } else if (frame_->IsPolylineMode() || frame_->IsPolygonMode())
         accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
     else if (frame_->IsCircleMode())
         accepted = frame_->State().ConfirmCirclePoint(*candidate_);
@@ -1098,7 +1125,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             frame_->SetNotice("The layer is hidden. Show it (or pick another layer) to draw.");
         else if (frame_->IsTextMode())
             frame_->SetNotice("Could not start text. Check the selected font and size.");
-        else if (!frame_->IsPolylineMode())
+        else if (!frame_->IsPolylineMode() && !frame_->IsPolygonMode())
             wxBell();
     }
     UpdateScrollbars();
@@ -1115,14 +1142,15 @@ void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
         UpdateCandidate(event.GetPosition());
         return;
     }
-    if (!frame_->IsPolylineMode()) {
+    if (!frame_->IsPolylineMode() && !frame_->IsPolygonMode()) {
         OnLeftDown(event);
         return;
     }
     if (panning_) return;
-    if (!frame_->State().FinishPolyline()) {
+    if (!frame_->State().FinishPolyline(frame_->IsPolygonMode())) {
         if (frame_->State().DrawingLayerHidden())
-            frame_->SetNotice("The layer is hidden. Show it to finish this polyline.");
+            frame_->SetNotice(frame_->IsPolygonMode() ? "The layer is hidden. Show it to finish this polygon."
+                                                     : "The layer is hidden. Show it to finish this polyline.");
         else
             wxBell();
     }

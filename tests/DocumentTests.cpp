@@ -76,6 +76,77 @@ int main() {
     Check(state.PendingPolyline().empty() && state.LastPoint()->x == 3, "cancel polyline retains last point");
 
     {
+        vector2::DrawingState polygon;
+        Check(polygon.ConfirmPolylinePoint({0, 0}) && !polygon.FinishPolyline(true) && !polygon.IsModified(),
+              "polygon requires two points and remains pending");
+        Check(polygon.ConfirmPolylinePoint({20, 0}) && polygon.ConfirmPolylinePoint({20, 20}), "add polygon vertices");
+        polygon.SetLayerVisible(0, false);
+        Check(!polygon.FinishPolyline(true) && polygon.PendingPolyline().size() == 3, "hidden layer retains unfinished polygon");
+        polygon.SetLayerVisible(0, true);
+        Check(polygon.FinishPolyline(true) && vector2::CountOf<vector2::Polygon>(polygon.GetDocument()) == 1,
+              "finish polygon as one distinct element");
+        const auto* shape = vector2::As<vector2::Polygon>(polygon.GetDocument().layers[0].elements[0]);
+        Check(shape && shape->points.size() == 3 && vector2::HitTest(vector2::Element{*shape}, {10, 10}, 0.01),
+              "polygon closing edge is selectable without adding a duplicate vertex");
+        Check(polygon.SelectTouch({10, 10}, 0.01) && polygon.SelectedPoints().size() == 3 && polygon.FinishSelection(),
+              "select the polygon by its closing edge");
+        polygon.MoveClick({0, 0}); polygon.MoveClick({2, 3});
+        shape = vector2::As<vector2::Polygon>(polygon.GetDocument().layers[0].elements[0]);
+        Check(shape && shape->points[0].x == 2 && shape->points[2].y == 23, "move translates all polygon vertices");
+        polygon.Undo(); polygon.Undo();
+        Check(polygon.GetDocument().layers[0].elements.empty(), "undo removes polygon creation");
+        polygon.Redo();
+        Check(vector2::CountOf<vector2::Polygon>(polygon.GetDocument()) == 1, "redo restores polygon");
+        const vector2::Element element{vector2::Polygon{{{0, 0}, {20, 0}, {20, 20}}}};
+        const vector2::Element group{vector2::Group{{element}}};
+        Check(vector2::HitTest(group, {10, 10}, 0.01) &&
+              vector2::ElementInBox(group, -1, -1, 21, 21, false) &&
+              vector2::ElementInBox(group, 19, -1, 21, 1, true) &&
+              !vector2::ElementInBox(group, 9, 9, 11, 11, true),
+              "grouped polygon obeys vertex-based box selection and closing-edge hit testing");
+        vector2::Document groupDoc;
+        groupDoc.layers[0].elements = {element, vector2::Element{vector2::Line{{30, 0}, {40, 0}}}};
+        vector2::DrawingState grouping;
+        grouping.Reset(groupDoc);
+        Check(grouping.SelectTouch({10, 10}, 0.01) && grouping.SelectTouch({35, 0}, 0.01) &&
+              grouping.FinishSelection() && grouping.GroupSelection() == vector2::GroupResult::Done,
+              "group a polygon with another element");
+        Check(grouping.SelectTouch({10, 10}, 0.01) && grouping.FinishSelection() &&
+              grouping.UngroupSelection() == vector2::GroupResult::Done &&
+              vector2::As<vector2::Polygon>(grouping.GetDocument().layers[0].elements[0]), "ungroup preserves polygon type");
+        vector2::DrawingState pair;
+        Check(pair.ConfirmPolylinePoint({1, 1}) && pair.ConfirmPolylinePoint({2, 2}) && pair.FinishPolyline(true),
+              "two-point polygon finishes like a polyline");
+        wxString path = wxFileName::CreateTempFileName("vector2-polygon");
+        Check(!path.empty(), "create polygon SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document doc;
+            doc.layers[0].elements.push_back(group);
+            doc.layers[0].elements.push_back(vector2::Element{vector2::Polygon{{{1, 1}, {2, 2}}}});
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(doc, path, error) && vector2::LoadSvg(path, loaded, error), "round-trip grouped and two-point polygons");
+            const auto* restoredGroup = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Group>(loaded.layers[0].elements[0]);
+            const auto* restored = restoredGroup && !restoredGroup->children.empty() ? vector2::As<vector2::Polygon>(restoredGroup->children[0]) : nullptr;
+            Check(restored && restored->points.size() == 3 && vector2::HitTest(restoredGroup->children[0], {10, 10}, 0.01),
+                  "SVG preserves grouped polygon vertices and closure");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read polygon SVG");
+            saved.Close();
+            Check(svg.Contains("<polygon") && svg.Contains("fill=\"none\""), "SVG polygon remains unfilled");
+            Check(svg.Replace("0,0 20,0 20,20", "0,0", false) == 1, "make polygon invalid");
+            wxFile bad(path, wxFile::write);
+            Check(bad.IsOpened() && bad.Write(svg), "write invalid polygon SVG");
+            bad.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject one-point SVG polygon");
+            doc.layers[0].elements.push_back(vector2::Element{vector2::Polygon{{{0, 0}, {1, std::numeric_limits<double>::infinity()}}}});
+            Check(!vector2::SaveSvg(doc, path, error) && !error.empty(), "reject non-finite polygon on save");
+            Check(wxRemoveFile(path), "remove polygon SVG fixture");
+        }
+    }
+
+    {
         vector2::DrawingState layers;
         layers.MarkSaved();
         Check(layers.AddLayer("Notes") && layers.GetDocument().layers.size() == 2 && layers.ActiveLayer() == 1 &&

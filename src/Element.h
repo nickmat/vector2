@@ -21,6 +21,10 @@ struct Polyline {
     std::vector<Point> points;
 };
 
+struct Polygon {
+    std::vector<Point> points;
+};
+
 struct Circle {
     Point centre;
     double radius = 0;
@@ -70,7 +74,7 @@ struct Group {
 };
 
 struct Element {
-    std::variant<Line, Polyline, Group, Circle, CentreArc, ThreePointArc, Text> shape;
+    std::variant<Line, Polyline, Group, Circle, CentreArc, ThreePointArc, Text, Polygon> shape;
 };
 
 template <class F>
@@ -80,6 +84,8 @@ void ForEachPoint(const Element& element, F&& visit) {
         visit(line->end);
     } else if (const auto* polyline = std::get_if<Polyline>(&element.shape)) {
         for (const auto& point : polyline->points) visit(point);
+    } else if (const auto* polygon = std::get_if<Polygon>(&element.shape)) {
+        for (const auto& point : polygon->points) visit(point);
     } else if (const auto* circle = std::get_if<Circle>(&element.shape)) {
         visit(circle->centre);
     } else if (const auto* arc = std::get_if<CentreArc>(&element.shape)) {
@@ -100,6 +106,8 @@ void ForEachPoint(Element& element, F&& visit) {
         visit(line->end);
     } else if (auto* polyline = std::get_if<Polyline>(&element.shape)) {
         for (auto& point : polyline->points) visit(point);
+    } else if (auto* polygon = std::get_if<Polygon>(&element.shape)) {
+        for (auto& point : polygon->points) visit(point);
     } else if (auto* circle = std::get_if<Circle>(&element.shape)) {
         visit(circle->centre);
     } else if (auto* arc = std::get_if<CentreArc>(&element.shape)) {
@@ -145,6 +153,12 @@ inline bool HitTest(const Element& element, Point point, double tolerance) {
         for (std::size_t i = 1; i < polyline->points.size(); ++i)
             if (SegmentHit(point, polyline->points[i - 1], polyline->points[i], tolerance)) return true;
         return false;
+    }
+    if (const auto* polygon = As<Polygon>(element)) {
+        if (polygon->points.size() < 2) return false;
+        for (std::size_t i = 1; i < polygon->points.size(); ++i)
+            if (SegmentHit(point, polygon->points[i - 1], polygon->points[i], tolerance)) return true;
+        return SegmentHit(point, polygon->points.back(), polygon->points.front(), tolerance);
     }
     if (const auto* circle = As<Circle>(element))
         return std::abs(std::hypot(point.x - circle->centre.x, point.y - circle->centre.y) - circle->radius) <= tolerance;

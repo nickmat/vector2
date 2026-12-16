@@ -400,11 +400,12 @@ public:
         return true;
     }
 
-    bool FinishPolyline() {
+    bool FinishPolyline(bool closed = false) {
         if (pendingPolyline_.size() < 2 || DrawingLayerHidden()) return false;
         Edit edit{Edit::Kind::AddElement};
         edit.layer = pendingLayer_;
-        edit.element = Element{Polyline{std::move(pendingPolyline_)}};
+        if (closed) edit.element = Element{Polygon{std::move(pendingPolyline_)}};
+        else edit.element = Element{Polyline{std::move(pendingPolyline_)}};
         Push(std::move(edit), false);
         return true;
     }

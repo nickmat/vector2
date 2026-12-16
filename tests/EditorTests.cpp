@@ -80,6 +80,21 @@ wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vecto
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderPolygonPreview(bool closed) {
+    wxBitmap bitmap(160, 160);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            gc->SetPen(wxPen(*wxBLACK, 2));
+            vector2::DrawPolylinePreview(*gc, {{5, 5}, {25, 5}}, vector2::Point{25, 25}, closed, 10, 10, 4);
+        } else Check(false, "create polygon preview graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 wxImage RenderCirclePreview() {
     wxBitmap bitmap(100, 100);
     wxMemoryDC dc(bitmap);
@@ -196,6 +211,22 @@ int main(int argc, char** argv) {
         Check(preview.GetRed(10, 30) == 255 && preview.GetGreen(10, 30) == 255 && preview.GetBlue(10, 30) == 255,
               "move preview does not draw a from-to guide line");
     }
+    vector2::Document polygonDocument;
+    polygonDocument.drawingScale = 4;
+    polygonDocument.layers[0].elements.push_back(vector2::Element{vector2::Polygon{{{5, 5}, {25, 5}, {25, 25}}}});
+    vector2::DrawingState polygonRender;
+    polygonRender.Reset(polygonDocument);
+    const wxImage polygonImage = RenderMove(polygonRender);
+    const wxImage polygonPreview = RenderPolygonPreview(true);
+    const wxImage openPreview = RenderPolygonPreview(false);
+    Check(polygonImage.IsOk() && polygonPreview.IsOk() && openPreview.IsOk() &&
+          polygonImage.GetRed(70, 70) < 230 && polygonPreview.GetRed(70, 70) < 230 && openPreview.GetRed(70, 70) == 255 &&
+          polygonImage.GetRed(85, 55) == 255, "polygon and preview draw closing edge without filling interior");
+    Check(polygonRender.SelectTouch({15, 15}, 0.1) && polygonRender.FinishSelection(), "select polygon closing edge for rendering");
+    polygonRender.MoveClick({0, 0});
+    const wxImage polygonMove = RenderMove(polygonRender, vector2::Point{0, 10});
+    Check(polygonMove.IsOk() && polygonMove.GetBlue(70, 110) > polygonMove.GetRed(70, 110),
+          "move preview draws polygon closing edge");
     vector2::Document circleDocument;
     circleDocument.drawingScale = 4;
     circleDocument.layers[0].elements.push_back(vector2::Element{vector2::Circle{{10, 10}, 5}});
@@ -386,6 +417,33 @@ int main(int argc, char** argv) {
             wxCommandEvent view(wxEVT_MENU, viewId);
             frame->GetEventHandler()->ProcessEvent(view);
             Check(frame->State().PendingPolyline().empty(), "switching mode cancels polyline preview");
+        }
+        const int polygonId = frame->GetMenuBar()->FindMenuItem("Draw", "Polygon");
+        Check(polygonId != wxNOT_FOUND, "find polygon command");
+        if (polygonId != wxNOT_FOUND) {
+            frame->State().Reset();
+            wxCommandEvent polygon(wxEVT_MENU, polygonId);
+            frame->GetEventHandler()->ProcessEvent(polygon);
+            Check(frame->IsPolygonMode(), "polygon mode selected");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 501, 300);
+            const auto& elements = frame->State().GetDocument().layers[0].elements;
+            const auto* shape = elements.empty() ? nullptr : vector2::As<vector2::Polygon>(elements[0]);
+            Check(shape && shape->points.size() == 3 && frame->State().PendingPolyline().empty(),
+                  "double-click completes a polygon without duplicating its final vertex");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(frame->State().GetDocument().layers[0].elements.empty(), "undo removes polygon");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(vector2::CountOf<vector2::Polygon>(frame->State().GetDocument()) == 1, "redo restores polygon");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(frame->State().PendingPolyline().empty(), "escape cancels polygon preview");
+            frame->State().Reset();
         }
         Check(viewId != wxNOT_FOUND && lineId != wxNOT_FOUND, "find mode menu commands");
         if (viewId != wxNOT_FOUND && lineId != wxNOT_FOUND) {
