@@ -731,6 +731,77 @@ int main(int argc, char** argv) {
                   "confirmation click releases the selected group");
             frame->State().MarkSaved();
             frame->GetEventHandler()->ProcessEvent(move);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().SelectedPoints().empty() &&
+                  !frame->State().BoxStart(), "double-clicking with no selection returns to the start");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 4,
+                  "first click at the second corner normally completes the box");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst && frame->State().SelectedPoints().empty() &&
+                  !frame->State().BoxStart() && !frame->State().MoveFrom() && !frame->State().IsModified(),
+                  "double-click abandons a pending box even if its first click selected elements");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond, "first empty click still starts a box");
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 2 &&
+                  !frame->State().BoxStart() && !frame->State().MoveFrom() && !frame->State().IsModified(),
+                  "empty-space double-click finishes touch selection without setting the move from point");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 185);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 185);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 195);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 195);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 420, 195);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 195);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 2 &&
+                  !frame->State().BoxStart() && !frame->State().MoveFrom() && !frame->State().IsModified(),
+                  "double-click during a box finishes the prior touch selection without adding box hits");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 190);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 190);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 190);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 190);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 2 &&
+                  !frame->State().MoveFrom(), "double-click on geometry also abandons an unfinished box");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 210);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 280, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 2 &&
+                  !frame->State().BoxStart(), "double-click finishes selection after a rejected degenerate box corner");
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 185);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 185);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 195);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 195);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 4,
+                  "two-click box still adds to a touch selection");
+            canvas->GetEventHandler()->ProcessEvent(escape);
             Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
             Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 185);
@@ -793,10 +864,15 @@ int main(int argc, char** argv) {
             Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
                   frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 2,
                   "group single click selects nearby lines without completing selection");
-            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 185);
-            Mouse(canvas, wxEVT_LEFT_UP, 350, 185);
-            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().GetDocument().layers[0].elements.size() == 2,
-                  "group double-click completes selection but waits for confirmation");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 4 &&
+                  frame->State().GetDocument().layers[0].elements.size() == 2,
+                  "group double-click during a box finishes selection but waits for confirmation");
             Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
             Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
             Check(frame->State().GetDocument().layers[0].elements.size() == 1 &&
@@ -812,11 +888,15 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
             Check(frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 1,
                   "single click selects group without ungrouping");
-            Mouse(canvas, wxEVT_LEFT_DCLICK, 350, 180);
-            Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+            Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_DCLICK, 420, 210);
+            Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
             Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
                   frame->State().SelectedPoints().size() == 4 && frame->State().GetDocument().layers[0].elements.size() == 1,
-                  "double-click completes ungroup selection but waits for confirmation");
+                  "ungroup double-click during a box finishes selection but waits for confirmation");
             Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
             Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
             Check(frame->State().GetDocument().layers[0].elements.size() == 2,

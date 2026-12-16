@@ -108,6 +108,7 @@ private:
     vector2::Point ToDrawing(wxPoint screen) const;
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
+    double TouchTolerance() const;
     bool SelectTouch(wxPoint position);
     void HandleSelectionResult(vector2::MoveResult result);
     void CompleteGrouping();
@@ -143,6 +144,7 @@ private:
     bool panWithLeft_ = false;
     bool selectionPress_ = false;
     bool selectionDragged_ = false;
+    std::optional<vector2::DrawingState::SelectionCheckpoint> selectionBeforeBoxClick_;
     wxPoint selectionPressPosition_;
     bool trackingScrollbar_ = false;
     ScrollAxis horizontal_;

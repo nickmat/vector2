@@ -78,6 +78,27 @@ public:
         return true;
     }
 
+    struct SelectionCheckpoint {
+        std::vector<std::size_t> indices;
+        std::optional<Point> lastPoint;
+    };
+
+    SelectionCheckpoint SaveSelection() const { return {selected_, lastPoint_}; }
+
+    bool FinishSelectionFromCheckpoint(SelectionCheckpoint checkpoint) {
+        ResetMove();
+        selected_ = std::move(checkpoint.indices);
+        lastPoint_ = checkpoint.lastPoint;
+        return FinishSelection();
+    }
+
+    bool FinishSelectionWithoutBox() {
+        if (selectionComplete_) return false;
+        boxStart_.reset();
+        boxEnd_.reset();
+        return FinishSelection();
+    }
+
     // Lines use their points; circles use their circumference for box selection.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
     MoveResult MoveClick(Point p) {

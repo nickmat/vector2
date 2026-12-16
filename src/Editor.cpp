@@ -724,16 +724,16 @@ void MainFrame::UpdateInformation() {
         : IsGroupMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Group: click to create the group. Esc cancels."
-                : "Group: click objects; double-click to finish, or select with a box. Esc cancels.")
+                : "Group: click objects; double-click an object or empty space to finish, or use a box. Esc cancels.")
         : IsUngroupMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Ungroup: click to release the selected groups. Esc cancels."
-                : "Ungroup: click groups; double-click to finish, or select with a box. Esc cancels.")
+                : "Ungroup: click groups; double-click an object or empty space to finish, or use a box. Esc cancels.")
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
-                ? "Move: click objects; double-click to finish, or select with a box."
+                ? "Move: click objects; double-click an object or empty space to finish, or use a box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
-                    ? "Move: right encloses objects; left selects points or curves in the box."
+                    ? "Move: choose the second box corner, or double-click to finish selection."
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
@@ -959,6 +959,7 @@ void DrawingCanvas::ZoomAtCentre(double factor) {
     Zoom(factor, wxPoint(size.x / 2, size.y / 2));
 }
 void DrawingCanvas::StopSelectionDrag() {
+    selectionBeforeBoxClick_.reset();
     if (!selectionPress_) return;
     selectionPress_ = false;
     selectionDragged_ = false;
@@ -1104,11 +1105,14 @@ void DrawingCanvas::CompleteGrouping() {
         frame_->State().Cancel();
 }
 
-bool DrawingCanvas::SelectTouch(wxPoint position) {
+double DrawingCanvas::TouchTolerance() const {
     const double strokeWidth = std::max(1.0, 0.25 * frame_->State().GetDocument().drawingScale * pixelsPerUnit_);
     // Allow for rounding when converting screen coordinates to drawing units.
-    const double tolerance = (std::max(static_cast<double>(FromDIP(6)), strokeWidth / 2) + 1e-7) / pixelsPerUnit_;
-    return frame_->State().SelectTouch(ToDrawing(position), tolerance);
+    return (std::max(static_cast<double>(FromDIP(6)), strokeWidth / 2) + 1e-7) / pixelsPerUnit_;
+}
+
+bool DrawingCanvas::SelectTouch(wxPoint position) {
+    return frame_->State().SelectTouch(ToDrawing(position), TouchTolerance());
 }
 
 void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
@@ -1125,6 +1129,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         return;
     }
     if (panning_ || selectionPress_) return;
+    selectionBeforeBoxClick_.reset();
     SetFocus();
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
@@ -1137,7 +1142,11 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             Refresh(false);
             return;
         }
-        const bool firstCorner = frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst;
+        const auto stage = frame_->State().GetMoveStage();
+        const bool firstCorner = stage == vector2::MoveStage::BoxFirst;
+        // A subsequent double-click must not commit this tentative box corner.
+        if (stage == vector2::MoveStage::BoxSecond)
+            selectionBeforeBoxClick_ = frame_->State().SaveSelection();
         const auto result = frame_->State().MoveClick(*candidate_);
         if (firstCorner && result == vector2::MoveResult::Accepted) {
             selectionPressPosition_ = event.GetPosition();
@@ -1190,11 +1199,22 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     Refresh(false);
 }
 void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
-    if (frame_->IsSelectionMode() && !panning_ && !selectionPress_ &&
-        frame_->State().GetMoveStage() == vector2::MoveStage::BoxFirst && SelectTouch(event.GetPosition())) {
-        frame_->State().FinishSelection();
+    if (frame_->IsSelectionMode() && !panning_ && !selectionPress_) {
+        auto& state = frame_->State();
+        const auto stage = state.GetMoveStage();
+        if (selectionBeforeBoxClick_) {
+            state.FinishSelectionFromCheckpoint(std::move(*selectionBeforeBoxClick_));
+            selectionBeforeBoxClick_.reset();
+        } else if (stage == vector2::MoveStage::BoxSecond) {
+            state.FinishSelectionWithoutBox();
+        } else if (stage == vector2::MoveStage::BoxFirst) {
+            SelectTouch(event.GetPosition());
+            state.FinishSelection();
+        } else {
+            OnLeftDown(event);
+            return;
+        }
         frame_->SetNotice({});
-        HandleSelectionResult(vector2::MoveResult::Accepted);
         UpdateScrollbars();
         UpdateCandidate(event.GetPosition());
         return;
