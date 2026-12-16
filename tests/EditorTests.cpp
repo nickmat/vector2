@@ -89,6 +89,21 @@ wxImage RenderCirclePreview() {
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderThreePointPreview(const vector2::ThreePointArc& arc) {
+    wxBitmap bitmap(160, 160);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            gc->SetPen(wxPen(*wxBLACK, 2));
+            vector2::DrawThreePointArc(*gc, arc, 10, 10, 4);
+        } else Check(false, "create arc preview graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 wxImage RenderDrawingCursor() {
     wxBitmap bitmap(40, 40);
     wxMemoryDC dc(bitmap);
@@ -189,6 +204,39 @@ int main(int argc, char** argv) {
     const wxImage circleSelected = RenderMove(circleRender);
     Check(circleSelected.IsOk() && circleSelected.GetRed(50, 30) > circleNormal.GetRed(50, 30) &&
           circleSelected.GetRed(50, 30) < 230, "selected circle renders in thin grey");
+    vector2::Document arcDocument;
+    arcDocument.drawingScale = 4;
+    arcDocument.layers[0].elements.push_back(vector2::Element{vector2::CentreArc{{15, 15}, {25, 15}, {15, 25}}});
+    vector2::DrawingState arcRender;
+    arcRender.Reset(arcDocument);
+    const wxImage arcImage = RenderMove(arcRender);
+    Check(arcImage.IsOk() && arcImage.GetRed(98, 98) < 230 && arcImage.GetRed(42, 42) == 255,
+          "centre arc renders the intended clockwise quadrant only");
+    arcDocument.layers[0].elements[0] = vector2::Element{vector2::ThreePointArc{{25, 15}, {15, 25}, {5, 15}}};
+    arcRender.Reset(arcDocument);
+    const wxImage majorArcImage = RenderMove(arcRender);
+    Check(majorArcImage.IsOk() && majorArcImage.GetRed(42, 42) < 230 && majorArcImage.GetRed(98, 98) == 255,
+          "three-point major arc renders through its middle rather than the short quadrant");
+    for (double y : {10.0, 10.0000000000001, 9.9999999999999, 10.001, 9.999}) {
+        const vector2::ThreePointArc straightArc{{5, 10}, {25, 10}, {15, y}};
+        arcDocument.layers[0].elements[0] = vector2::Element{straightArc};
+        arcRender.Reset(arcDocument);
+        const wxImage completed = RenderMove(arcRender);
+        const wxImage pending = RenderThreePointPreview(straightArc);
+        Check(completed.IsOk() && pending.IsOk() && completed.GetRed(40, 50) < 230 &&
+              completed.GetRed(80, 50) < 230 && pending.GetRed(40, 50) < 230 && pending.GetRed(80, 50) < 230,
+              "straight and nearly straight arcs render both segments in preview and document");
+    }
+    const vector2::ThreePointArc nearMajor{{10, 10}, {20, 10}, {5, 9}};
+    const wxImage majorPreview = RenderThreePointPreview(nearMajor);
+    Check(majorPreview.IsOk() && majorPreview.GetRed(70, 50) == 255,
+          "near-collinear major arc preview does not draw the short chord");
+    const wxImage curvedPreview = RenderThreePointPreview({{5, 10}, {25, 10}, {15, 11}});
+    Check(curvedPreview.IsOk() && curvedPreview.GetRed(70, 54) < 230 && curvedPreview.GetRed(70, 50) == 255,
+          "visibly curved minor arc is not flattened");
+    const wxImage outsidePreview = RenderThreePointPreview({{10, 10}, {20, 10}, {5, 10}});
+    Check(outsidePreview.IsOk() && outsidePreview.GetRed(35, 50) < 230,
+          "straight preview includes the segment beyond the endpoints");
     const wxImage visible = RenderGrid(vector2::GridMode::Visible);
     const wxImage hidden = RenderGrid(vector2::GridMode::Hidden);
     Check(visible.IsOk() && hidden.IsOk(), "render grid bitmaps");
@@ -791,6 +839,39 @@ int main(int argc, char** argv) {
         Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
         canvas->GetEventHandler()->ProcessEvent(escape);
         Check(frame->IsCircleMode() && !frame->State().PendingPoint(), "escape cancels pending circle");
+        frame->State().Reset();
+        const int centreArcId = frame->GetMenuBar()->FindMenuItem("Draw", "Arc (centre)");
+        const int threeArcId = frame->GetMenuBar()->FindMenuItem("Draw", "Arc (3 point)");
+        Check(centreArcId != wxNOT_FOUND && threeArcId != wxNOT_FOUND && circlePalette &&
+              circlePalette->FindById(centreArcId) && circlePalette->FindById(threeArcId), "arc tools exist in menu and palette");
+        wxCommandEvent centreArc(wxEVT_MENU, centreArcId);
+        frame->GetEventHandler()->ProcessEvent(centreArc);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
+        Check(frame->IsCentreArcMode() && frame->State().PendingArcSecond() && !frame->State().IsModified(),
+              "centre and start clicks leave centred arc pending");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 300);
+        Check(!frame->State().PendingPoint() && frame->State().GetDocument().layers[0].elements.size() == 1 &&
+              vector2::As<vector2::CentreArc>(frame->State().GetDocument().layers[0].elements[0]), "third click creates centred arc");
+        wxCommandEvent threeArc(wxEVT_MENU, threeArcId);
+        frame->GetEventHandler()->ProcessEvent(threeArc);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 500, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 600, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 550, 200);
+        Check(frame->IsThreePointArcMode() && frame->State().GetDocument().layers[0].elements.size() == 2 &&
+              vector2::As<vector2::ThreePointArc>(frame->State().GetDocument().layers[0].elements[1]),
+              "three-point tool creates arc from beginning, end and middle");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 500, 350);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 600, 350);
+        Mouse(canvas, wxEVT_MOTION, 550, 350);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 550, 350);
+        Check(!frame->State().PendingPoint() && frame->State().GetDocument().layers[0].elements.size() == 3 &&
+              vector2::As<vector2::ThreePointArc>(frame->State().GetDocument().layers[0].elements[2]),
+              "collinear third click completes a three-point arc");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 500, 350);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 600, 350);
+        canvas->GetEventHandler()->ProcessEvent(escape);
+        Check(!frame->State().PendingPoint() && !frame->State().PendingArcSecond(), "escape cancels pending three-point arc");
     }
     frame->State().Reset();
     frame->Destroy();

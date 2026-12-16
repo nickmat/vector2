@@ -500,6 +500,164 @@ int main() {
         }
     }
 
+    {
+        vector2::DrawingState arcs;
+        Check(arcs.ConfirmArcPoint({0, 0}, true) && !arcs.ConfirmArcPoint({0, 0}, true) &&
+              arcs.ConfirmArcPoint({10, 0}, true) && !arcs.IsModified(),
+              "centre arc rejects zero radius and keeps first two steps pending");
+        arcs.SetLayerVisible(0, false);
+        Check(!arcs.ConfirmArcPoint({0, 20}, true) && arcs.PendingArcSecond(), "hidden layer retains unfinished arc");
+        arcs.SetLayerVisible(0, true);
+        Check(!arcs.ConfirmArcPoint({20, 0}, true) && arcs.PendingArcSecond(), "identical arc angles are rejected");
+        Check(arcs.ConfirmArcPoint({0, 20}, true) && arcs.IsModified(), "centre arc commits at end angle");
+        const auto* centred = vector2::As<vector2::CentreArc>(arcs.GetDocument().layers[0].elements[0]);
+        auto geometry = centred ? vector2::Geometry(*centred) : std::nullopt;
+        Check(geometry && std::abs(geometry->radius - 10) < 1e-10 && std::abs(geometry->sweep - vector2::ArcPi / 2) < 1e-10 &&
+              centred->end.y == 10, "centre arc uses fixed radius and clockwise end direction");
+        arcs.Undo();
+        Check(arcs.GetDocument().layers[0].elements.empty() && !arcs.IsModified(), "undo centre arc creation");
+        arcs.Redo();
+        Check(arcs.ConfirmArcPoint({10, 0}, false) && arcs.ConfirmArcPoint({-10, 0}, false), "three-point arc begins with endpoints");
+        Check(!arcs.ConfirmArcPoint({10, 0}, false) && arcs.PendingArcSecond(), "coincident middle point is rejected");
+        Check(arcs.ConfirmArcPoint({0, -10}, false), "three-point arc finishes with middle point");
+        const auto* three = vector2::As<vector2::ThreePointArc>(arcs.GetDocument().layers[0].elements[1]);
+        geometry = three ? vector2::Geometry(*three) : std::nullopt;
+        Check(geometry && geometry->sweep < 0 && vector2::ArcContainsAngle(*geometry, -vector2::ArcPi / 2),
+              "three-point arc passes through middle in the appropriate direction");
+        const auto longArc = vector2::Geometry(vector2::ThreePointArc{{10, 0}, {0, 10}, {-10, 0}});
+        Check(longArc && longArc->sweep < -vector2::ArcPi && vector2::ArcHit(*longArc, {-10, 0}, 0.01) &&
+              !vector2::ArcHit(*longArc, {7, 7}, 0.01), "three-point arc supports major sweep and excludes other quadrant");
+        arcs.SetLayerVisible(0, false);
+        Check(!arcs.SelectTouch({0, -10}, 1), "hidden arcs cannot be selected");
+        arcs.SetLayerVisible(0, true);
+        Check(arcs.SelectTouch({0, 10}, 0.1) && arcs.SelectedPoints().size() == 3, "direct hits target only visible arc geometry");
+        arcs.Cancel();
+        Check(arcs.SelectTouch({0, -10}, 0.1) && arcs.SelectedPoints().size() == 3 && arcs.FinishSelection(), "select three-point arc on curve");
+        arcs.MoveClick({0, 0}); arcs.MoveClick({2, 3});
+        three = vector2::As<vector2::ThreePointArc>(arcs.GetDocument().layers[0].elements[1]);
+        Check(three && three->start.x == 12 && three->end.x == -8 && three->middle.y == -7, "move translates all three arc points");
+        arcs.Undo();
+        three = vector2::As<vector2::ThreePointArc>(arcs.GetDocument().layers[0].elements[1]);
+        Check(three && three->middle.y == -10, "undo restores arc points");
+        arcs.Redo();
+        three = vector2::As<vector2::ThreePointArc>(arcs.GetDocument().layers[0].elements[1]);
+        Check(three && three->middle.y == -7, "redo restores moved arc");
+        arcs.Undo();
+        arcs.MoveClick({11, 11});
+        Check(arcs.MoveClick({-1, 9}) == vector2::MoveResult::Accepted && arcs.SelectedPoints().size() == 3,
+              "crossing box hits centre arc circumference");
+        arcs.Cancel();
+        arcs.MoveClick({-1, -1});
+        Check(arcs.MoveClick({11, 11}) == vector2::MoveResult::Accepted && arcs.SelectedPoints().size() == 3,
+              "window selects only fully enclosed arc");
+        arcs.Cancel();
+        Check(arcs.SelectTouch({0, 10}, 0.1) && arcs.SelectTouch({0, -10}, 0.1) && arcs.FinishSelection() &&
+              arcs.GroupSelection() == vector2::GroupResult::Done, "group both arc types");
+        Check(arcs.SelectTouch({0, 10}, 0.1) && arcs.FinishSelection(), "select group through an arc");
+        arcs.MoveClick({0, 0});
+        const auto groupPreview = arcs.MovedPreview({2, 3});
+        const auto* previewGroup = groupPreview.empty() ? nullptr : vector2::As<vector2::Group>(groupPreview[0]);
+        const auto* previewArc = previewGroup ? vector2::As<vector2::CentreArc>(previewGroup->children[0]) : nullptr;
+        Check(previewArc && previewArc->centre.x == 2 && previewArc->start.y == 3, "group move preview translates centre arc");
+        arcs.MoveClick({2, 3});
+        const auto* movedGroup = vector2::As<vector2::Group>(arcs.GetDocument().layers[0].elements[0]);
+        const auto* movedCentre = movedGroup ? vector2::As<vector2::CentreArc>(movedGroup->children[0]) : nullptr;
+        Check(movedCentre && movedCentre->centre.x == 2 && movedCentre->start.y == 3, "move translates grouped centre arc");
+        arcs.Undo();
+        wxString path = wxFileName::CreateTempFileName("vector2-arc");
+        Check(!path.empty(), "create arc SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(arcs.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error), "round-trip grouped arcs");
+            const auto* group = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Group>(loaded.layers[0].elements[0]);
+            Check(group && group->children.size() == 2 && vector2::As<vector2::CentreArc>(group->children[0]) &&
+                  vector2::As<vector2::ThreePointArc>(group->children[1]), "SVG preserves distinct arc construction types");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read arc SVG");
+            saved.Close();
+            Check(svg.Contains("<path") && svg.Contains("v2:arc=\"centre\"") && svg.Contains("v2:arc=\"three-point\""),
+                  "SVG contains standard paths and construction metadata");
+            Check(svg.Replace("v2:x1=\"0\"", "v2:x1=\"1\"", false) > 0, "alter arc metadata");
+            wxFile changed(path, wxFile::write);
+            Check(changed.IsOpened() && changed.Write(svg), "write inconsistent SVG");
+            changed.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject arc path and metadata mismatch");
+            Check(wxRemoveFile(path), "remove arc SVG fixture");
+        }
+    }
+
+    {
+        vector2::DrawingState straight;
+        Check(straight.ConfirmArcPoint({0, 0}, false) && straight.ConfirmArcPoint({20, 0}, false) &&
+              straight.ConfirmArcPoint({10, 0}, false), "create collinear three-point arc");
+        const auto* arc = vector2::As<vector2::ThreePointArc>(straight.GetDocument().layers[0].elements[0]);
+        Check(arc && !vector2::Geometry(*arc) && vector2::ValidThreePointArc(*arc), "straight arc retains its construction type");
+        straight.Undo();
+        Check(straight.GetDocument().layers[0].elements.empty(), "undo straight arc");
+        straight.Redo();
+        Check(straight.GetDocument().layers[0].elements.size() == 1, "redo straight arc");
+        Check(straight.SelectTouch({5, 0}, 0.01) && straight.FinishSelection(), "select straight arc on a segment");
+        straight.MoveClick({0, 0}); straight.MoveClick({2, 3});
+        arc = vector2::As<vector2::ThreePointArc>(straight.GetDocument().layers[0].elements[0]);
+        Check(arc && arc->start.x == 2 && arc->end.x == 22 && arc->middle.y == 3, "move translates straight arc");
+        straight.Undo();
+
+        const vector2::Element lineArc{vector2::ThreePointArc{{0, 0}, {20, 0}, {10, 0}}};
+        Check(vector2::ElementInBox(lineArc, 4, -1, 6, 1, true) &&
+              !vector2::ElementInBox(lineArc, 4, -1, 6, 1, false) &&
+              vector2::ElementInBox(lineArc, 0, -1, 20, 1, false),
+              "straight arc crossing and window boxes test its segments and extent");
+        const vector2::Element grouped{vector2::Group{{lineArc}}};
+        Check(vector2::HitTest(grouped, {15, 0}, 0.01) && vector2::ElementInBox(grouped, 14, -1, 16, 1, true),
+              "straight arcs remain selectable inside groups");
+        const vector2::Element outside{vector2::ThreePointArc{{0, 0}, {20, 0}, {30, 0}}};
+        Check(vector2::HitTest(outside, {25, 0}, 0.01) && !vector2::ElementInBox(outside, 0, -1, 20, 1, false),
+              "straight arc includes a middle point beyond its endpoints");
+        for (double y : {-1e-13, 1e-13}) {
+            const vector2::ThreePointArc almostStraight{{0, 0}, {20, 0}, {10, y}};
+            Check(!vector2::Geometry(almostStraight) && vector2::ValidThreePointArc(almostStraight), "nearly collinear arcs on both sides use straight fallback");
+        }
+        const vector2::ThreePointArc nearMajor{{0, 0}, {20, 0}, {30, 0.001}};
+        const auto nearMajorGeometry = vector2::Geometry(nearMajor);
+        Check(nearMajorGeometry && std::abs(nearMajorGeometry->sweep) > vector2::ArcPi,
+              "near-collinear major arc remains curved");
+        Check(!vector2::ValidThreePointArc({{0, 0}, {20, 0}, {20, 0}}) &&
+              !vector2::ValidThreePointArc({{0, 0}, {20, 0}, {10, std::numeric_limits<double>::infinity()}}),
+              "coincident and non-finite straight arcs are invalid");
+
+        wxString path = wxFileName::CreateTempFileName("vector2-straight-arc");
+        Check(!path.empty(), "create straight arc SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document document;
+            document.layers[0].elements.push_back(grouped);
+            document.layers[0].elements.push_back(outside);
+            document.layers[0].elements.push_back(vector2::Element{vector2::ThreePointArc{{0, 0}, {20, 0}, {10, 1e-13}}});
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(document, path, error) && vector2::LoadSvg(path, loaded, error), "round-trip straight arcs including grouped and nearly collinear arcs");
+            const auto* group = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Group>(loaded.layers[0].elements[0]);
+            const auto* nested = group && !group->children.empty() ? vector2::As<vector2::ThreePointArc>(group->children[0]) : nullptr;
+            Check(nested && nested->start.x == 0 && nested->middle.x == 10 && nested->end.x == 20,
+                  "straight arc round-trip preserves construction points and type");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read straight arc SVG");
+            saved.Close();
+            Check(svg.Contains("d=\"M 0 0 L 10 0 L 20 0\"") && svg.Contains("v2:arc=\"three-point\""),
+                  "straight arc SVG contains ordinary segments and construction metadata");
+            Check(svg.Replace("L 10 0 L 20 0", "L 11 0 L 20 0", false) == 1, "alter straight arc SVG path");
+            wxFile changed(path, wxFile::write);
+            Check(changed.IsOpened() && changed.Write(svg), "write inconsistent straight arc SVG");
+            changed.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject inconsistent straight arc path");
+            document.layers[0].elements.push_back(vector2::Element{vector2::ThreePointArc{{0, 0}, {20, 0}, {20, 0}}});
+            Check(!vector2::SaveSvg(document, path, error) && !error.empty(), "reject coincident straight arc on save");
+            Check(wxRemoveFile(path), "remove straight arc SVG fixture");
+        }
+    }
+
     vector2::Document original;
     original.pageWidthMm = 210;
     original.pageHeightMm = 297;

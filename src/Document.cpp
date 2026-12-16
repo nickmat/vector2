@@ -1,5 +1,6 @@
 #include "Document.h"
 
+#include <wx/tokenzr.h>
 #include <wx/wfstream.h>
 #include <wx/xml/xml.h>
 
@@ -46,6 +47,8 @@ bool IsValidElement(const Element& element, int depth)
         return IsFinite(circle->centre) && std::isfinite(circle->radius) && circle->radius > 0 &&
                std::isfinite(circle->centre.x - circle->radius) && std::isfinite(circle->centre.x + circle->radius) &&
                std::isfinite(circle->centre.y - circle->radius) && std::isfinite(circle->centre.y + circle->radius);
+    if (const auto* arc = As<CentreArc>(element)) return Geometry(*arc).has_value();
+    if (const auto* arc = As<ThreePointArc>(element)) return ValidThreePointArc(*arc);
     const auto& group = std::get<Group>(element.shape);
     if (group.children.empty() || depth >= MaxGroupDepth) return false;
     for (const auto& child : group.children) {
@@ -188,6 +191,70 @@ bool ParsePolylinePoints(const wxString& text, Polyline& polyline)
     return polyline.points.size() >= 2;
 }
 
+wxString ArcPath(const ArcGeometry& arc)
+{
+    const Point start = ArcPoint(arc, arc.start);
+    const Point end = ArcPoint(arc, arc.start + arc.sweep);
+    return "M " + FormatNumber(start.x) + " " + FormatNumber(start.y) + " A " +
+           FormatNumber(arc.radius) + " " + FormatNumber(arc.radius) + " 0 " +
+           (std::abs(arc.sweep) > ArcPi ? "1" : "0") + " " + (arc.sweep > 0 ? "1 " : "0 ") +
+           FormatNumber(end.x) + " " + FormatNumber(end.y);
+}
+
+bool MatchesArcPath(const wxString& text, const ArcGeometry& arc)
+{
+    wxStringTokenizer tokenizer(text, " \t\r\n");
+    std::vector<wxString> tokens;
+    while (tokenizer.HasMoreTokens()) tokens.push_back(tokenizer.GetNextToken());
+    if (tokens.size() != 11 || tokens[0] != "M" || tokens[3] != "A" || tokens[6] != "0" ||
+        (tokens[7] != "0" && tokens[7] != "1") || tokens[8] != (arc.sweep > 0 ? "1" : "0")) return false;
+    if (std::abs(std::abs(arc.sweep) - ArcPi) > 1e-12 && tokens[7] != (std::abs(arc.sweep) > ArcPi ? "1" : "0")) return false;
+    const Point start = ArcPoint(arc, arc.start), end = ArcPoint(arc, arc.start + arc.sweep);
+    const int indices[] = {1, 2, 4, 5, 9, 10};
+    const double values[] = {start.x, start.y, arc.radius, arc.radius, end.x, end.y};
+    for (int i = 0; i < 6; ++i) {
+        double actual;
+        if (!ParseNumber(tokens[indices[i]], actual)) return false;
+        const double scale = std::max({1.0, std::abs(values[i]), std::abs(actual), arc.radius});
+        if (std::abs(actual / scale - values[i] / scale) > 1e-12) return false;
+    }
+    return true;
+}
+
+wxString StraightArcPath(const ThreePointArc& arc)
+{
+    return "M " + FormatNumber(arc.start.x) + " " + FormatNumber(arc.start.y) +
+           " L " + FormatNumber(arc.middle.x) + " " + FormatNumber(arc.middle.y) +
+           " L " + FormatNumber(arc.end.x) + " " + FormatNumber(arc.end.y);
+}
+
+bool MatchesStraightArcPath(const wxString& text, const ThreePointArc& arc)
+{
+    wxStringTokenizer tokenizer(text, " \t\r\n");
+    std::vector<wxString> tokens;
+    while (tokenizer.HasMoreTokens()) tokens.push_back(tokenizer.GetNextToken());
+    if (tokens.size() != 9 || tokens[0] != "M" || tokens[3] != "L" || tokens[6] != "L") return false;
+    const int indices[] = {1, 2, 4, 5, 7, 8};
+    const double values[] = {arc.start.x, arc.start.y, arc.middle.x, arc.middle.y, arc.end.x, arc.end.y};
+    for (int i = 0; i < 6; ++i) {
+        double actual;
+        if (!ParseNumber(tokens[indices[i]], actual) || actual != values[i]) return false;
+    }
+    return true;
+}
+
+void AppendArc(wxXmlNode* parent, const wxString& path, const char* type, Point a, Point b, Point c)
+{
+    auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "path");
+    parent->AddChild(node);
+    node->AddAttribute("d", path);
+    node->AddAttribute("fill", "none");
+    node->AddAttribute("v2:arc", type);
+    node->AddAttribute("v2:x1", FormatNumber(a.x)); node->AddAttribute("v2:y1", FormatNumber(a.y));
+    node->AddAttribute("v2:x2", FormatNumber(b.x)); node->AddAttribute("v2:y2", FormatNumber(b.y));
+    node->AddAttribute("v2:x3", FormatNumber(c.x)); node->AddAttribute("v2:y3", FormatNumber(c.y));
+}
+
 void AppendElement(wxXmlNode* parent, const Element& element)
 {
     if (const auto* line = As<Line>(element)) {
@@ -214,6 +281,12 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         node->AddAttribute("cy", FormatNumber(circle->centre.y));
         node->AddAttribute("r", FormatNumber(circle->radius));
         node->AddAttribute("fill", "none");
+    } else if (const auto* arc = As<CentreArc>(element)) {
+        AppendArc(parent, ArcPath(*Geometry(*arc)), "centre", arc->centre, arc->start, arc->end);
+    } else if (const auto* arc = As<ThreePointArc>(element)) {
+        const auto geometry = Geometry(*arc);
+        AppendArc(parent, geometry ? ArcPath(*geometry) : StraightArcPath(*arc),
+                  "three-point", arc->start, arc->end, arc->middle);
     } else {
         auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "g");
         parent->AddChild(node);
@@ -266,6 +339,28 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
                 !std::isfinite(circle.centre.y - circle.radius) || !std::isfinite(circle.centre.y + circle.radius))
                 return Fail(error, "Invalid SVG circle coordinates or radius.");
             out.push_back(Element{circle});
+        } else if (node->GetName() == "path" &&
+                   HasOnlyAttributes(node, {"d", "fill", "v2:arc", "v2:x1", "v2:y1", "v2:x2", "v2:y2", "v2:x3", "v2:y3"}) &&
+                   node->GetAttribute("fill") == "none") {
+            Point a, b, c;
+            if (!ParseNumber(node->GetAttribute("v2:x1"), a.x) || !ParseNumber(node->GetAttribute("v2:y1"), a.y) ||
+                !ParseNumber(node->GetAttribute("v2:x2"), b.x) || !ParseNumber(node->GetAttribute("v2:y2"), b.y) ||
+                !ParseNumber(node->GetAttribute("v2:x3"), c.x) || !ParseNumber(node->GetAttribute("v2:y3"), c.y))
+                return Fail(error, "Invalid SVG arc coordinates.");
+            if (node->GetAttribute("v2:arc") == "centre") {
+                CentreArc arc{a, b, c};
+                const auto geometry = Geometry(arc);
+                if (!geometry || !MatchesArcPath(node->GetAttribute("d"), *geometry)) return Fail(error, "Invalid or inconsistent SVG arc.");
+                out.push_back(Element{arc});
+            } else if (node->GetAttribute("v2:arc") == "three-point") {
+                ThreePointArc arc{a, b, c};
+                const auto geometry = Geometry(arc);
+                if (!ValidThreePointArc(arc) ||
+                    !(geometry ? MatchesArcPath(node->GetAttribute("d"), *geometry) :
+                                 MatchesStraightArcPath(node->GetAttribute("d"), arc)))
+                    return Fail(error, "Invalid or inconsistent SVG arc.");
+                out.push_back(Element{arc});
+            } else return Fail(error, "Unsupported SVG arc type.");
         } else {
             return Fail(error, "Unsupported SVG content or drawing attributes.");
         }

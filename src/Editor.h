@@ -13,6 +13,7 @@ class wxCheckListBox;
 namespace vector2 {
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
 void DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
+void DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale);
 void DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                           const std::optional<Point>& candidate, double offsetX, double offsetY, double scale);
 void DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
@@ -39,6 +40,8 @@ public:
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
     bool IsCircleMode() const { return mode_ == Mode::Circle; }
+    bool IsCentreArcMode() const { return mode_ == Mode::CentreArc; }
+    bool IsThreePointArcMode() const { return mode_ == Mode::ThreePointArc; }
     bool IsMoveMode() const { return mode_ == Mode::Move; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
@@ -46,7 +49,7 @@ public:
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Circle, Move, Group, Ungroup };
+    enum class Mode { View, Line, Polyline, Circle, CentreArc, ThreePointArc, Move, Group, Ungroup };
     void SetMode(Mode mode);
     bool ConfirmDiscard();
     bool Save(bool saveAs);

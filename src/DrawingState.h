@@ -20,6 +20,7 @@ public:
     const Document& GetDocument() const { return document_; }
     const std::optional<Point>& LastPoint() const { return lastPoint_; }
     const std::optional<Point>& PendingPoint() const { return pendingPoint_; }
+    const std::optional<Point>& PendingArcSecond() const { return pendingArcSecond_; }
     const std::vector<Point>& PendingPolyline() const { return pendingPolyline_; }
     bool CanUndo() const { return cursor_ > 0; }
     bool CanRedo() const { return cursor_ < history_.size(); }
@@ -41,7 +42,7 @@ public:
     }
 
     void MarkSaved() { savedCursor_ = cursor_; }
-    void Cancel() { pendingPoint_.reset(); pendingPolyline_.clear(); ResetMove(); }
+    void Cancel() { pendingPoint_.reset(); pendingArcSecond_.reset(); pendingPolyline_.clear(); ResetMove(); }
 
     MoveStage GetMoveStage() const {
         if (selectionComplete_) return moveFrom_ ? MoveStage::To : MoveStage::From;
@@ -328,6 +329,39 @@ public:
         return true;
     }
 
+    bool ConfirmArcPoint(Point point, bool centred) {
+        if (DrawingLayerHidden() || !FinitePoint(point)) return false;
+        if (!pendingPoint_) {
+            pendingLayer_ = activeLayer_;
+            pendingPoint_ = point;
+            lastPoint_ = point;
+            return true;
+        }
+        if (!pendingArcSecond_) {
+            const double distance = std::hypot(point.x - pendingPoint_->x, point.y - pendingPoint_->y);
+            if (!std::isfinite(distance) || distance < 1e-9) return false;
+            pendingArcSecond_ = point;
+            lastPoint_ = point;
+            return true;
+        }
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        if (centred) {
+            CentreArc arc{*pendingPoint_, *pendingArcSecond_, point};
+            const auto geometry = Geometry(arc);
+            if (!geometry) return false;
+            arc.end = ArcPoint(*geometry, geometry->start + geometry->sweep);
+            edit.element = Element{arc};
+        } else {
+            ThreePointArc arc{*pendingPoint_, *pendingArcSecond_, point};
+            if (!ValidThreePointArc(arc)) return false;
+            edit.element = Element{arc};
+        }
+        lastPoint_ = point;
+        Push(std::move(edit), false);
+        return true;
+    }
+
     bool ConfirmPolylinePoint(Point point) {
         if (pendingPolyline_.empty()) {
             if (DrawingLayerHidden()) return false;
@@ -528,6 +562,7 @@ private:
     std::size_t pendingLayer_ = 0;
     std::optional<Point> lastPoint_;
     std::optional<Point> pendingPoint_;
+    std::optional<Point> pendingArcSecond_;
     std::vector<Point> pendingPolyline_;
     std::optional<Point> boxStart_;
     std::optional<Point> boxEnd_;

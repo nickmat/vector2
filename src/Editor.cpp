@@ -26,6 +26,8 @@ enum {
     ID_Line,
     ID_Polyline,
     ID_Circle,
+    ID_CentreArc,
+    ID_ThreePointArc,
     ID_Move,
     ID_Group,
     ID_Ungroup,
@@ -47,7 +49,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Circle, Move, Group, Ungroup };
+enum class ToolIcon { Line, Polyline, Circle, CentreArc, ThreePointArc, Move, Group, Ungroup };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -77,6 +79,20 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawCircle(size / 2, size / 2, (hi - m) / 2);
             dc.SetBrush(*wxBLACK_BRUSH);
             dc.DrawRectangle(size / 2 - dot / 2, size / 2 - dot / 2, dot, dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::CentreArc || icon == ToolIcon::ThreePointArc) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawArc(hi, size / 2, m, size / 2, size / 2, size / 2);
+            dc.SetBrush(*wxBLACK_BRUSH);
+            if (icon == ToolIcon::CentreArc) dc.DrawRectangle(size / 2 - dot / 2, size / 2 - dot / 2, dot, dot);
+            else {
+                dc.DrawRectangle(m - dot / 2, size / 2 - dot / 2, dot, dot);
+                dc.DrawRectangle(size / 2 - dot / 2, m - dot / 2, dot, dot);
+                dc.DrawRectangle(hi - dot / 2, size / 2 - dot / 2, dot, dot);
+            }
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -144,6 +160,34 @@ void vector2::DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candi
     gc.StrokePath(path);
 }
 
+namespace {
+void StrokeArc(wxGraphicsContext& gc, const vector2::ArcGeometry& arc, double offsetX, double offsetY, double scale) {
+    auto path = gc.CreatePath();
+    const auto start = vector2::ArcPoint(arc, arc.start);
+    path.MoveToPoint(offsetX + start.x * scale, offsetY + start.y * scale);
+    path.AddArc(offsetX + arc.centre.x * scale, offsetY + arc.centre.y * scale, arc.radius * scale,
+                arc.start, arc.start + arc.sweep, arc.sweep > 0);
+    gc.StrokePath(path);
+}
+}
+
+void vector2::DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale) {
+    const auto geometry = Geometry(arc);
+    if (geometry) {
+        const double halfSin = std::sin(geometry->sweep / 4);
+        const double sagitta = 2 * geometry->radius * halfSin * halfSin * scale;
+        if (std::abs(geometry->sweep) > ArcPi || !std::isfinite(sagitta) || sagitta > 0.5) {
+            StrokeArc(gc, *geometry, offsetX, offsetY, scale);
+            return;
+        }
+    }
+    auto path = gc.CreatePath();
+    path.MoveToPoint(offsetX + arc.start.x * scale, offsetY + arc.start.y * scale);
+    path.AddLineToPoint(offsetX + arc.middle.x * scale, offsetY + arc.middle.y * scale);
+    path.AddLineToPoint(offsetX + arc.end.x * scale, offsetY + arc.end.y * scale);
+    gc.StrokePath(path);
+}
+
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                                    const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
     const auto& doc = state.GetDocument();
@@ -163,6 +207,10 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
             auto path = gc.CreatePath();
             path.AddCircle(x(circle->centre.x), y(circle->centre.y), circle->radius * scale);
             gc.StrokePath(path);
+        } else if (const auto* arc = As<CentreArc>(element)) {
+            if (const auto geometry = Geometry(*arc)) StrokeArc(gc, *geometry, offsetX, offsetY, scale);
+        } else if (const auto* arc = As<ThreePointArc>(element)) {
+            DrawThreePointArc(gc, *arc, offsetX, offsetY, scale);
         } else {
             for (const auto& child : std::get<Group>(element.shape).children) draw(child);
         }
@@ -232,6 +280,8 @@ MainFrame::MainFrame()
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
     draw->AppendCheckItem(ID_Circle, "&Circle\tC");
+    draw->AppendCheckItem(ID_CentreArc, "Arc (centre)");
+    draw->AppendCheckItem(ID_ThreePointArc, "Arc (3 point)");
     auto* view = new wxMenu;
     view->AppendCheckItem(ID_ViewMode, "&View mode\tV");
     view->AppendSeparator();
@@ -280,6 +330,10 @@ MainFrame::MainFrame()
         wxNullBitmap, "Polyline (P)");
     palette_->AddCheckTool(ID_Circle, "Circle", MakeToolIcon(ToolIcon::Circle, iconSize),
         wxNullBitmap, "Circle (C): choose the centre, then the radius");
+    palette_->AddCheckTool(ID_CentreArc, "Arc (centre)", MakeToolIcon(ToolIcon::CentreArc, iconSize),
+        wxNullBitmap, "Arc (centre): choose centre, start and end angle");
+    palette_->AddCheckTool(ID_ThreePointArc, "Arc (3 point)", MakeToolIcon(ToolIcon::ThreePointArc, iconSize),
+        wxNullBitmap, "Arc (3 point): choose beginning, end and middle");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
         wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
@@ -330,6 +384,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Circle); }, ID_Circle);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::CentreArc); }, ID_CentreArc);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::ThreePointArc); }, ID_ThreePointArc);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
@@ -359,6 +415,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Circle); }, ID_Circle);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::CentreArc); }, ID_CentreArc);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::ThreePointArc); }, ID_ThreePointArc);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
@@ -485,6 +543,8 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
     palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
     palette_->ToggleTool(ID_Circle, mode_ == Mode::Circle);
+    palette_->ToggleTool(ID_CentreArc, mode_ == Mode::CentreArc);
+    palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
     palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
@@ -509,7 +569,7 @@ void MainFrame::UpdateInformation() {
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
                 ? "Move: click objects; double-click to finish, or select with a box."
                 : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
-                    ? "Move: right encloses objects; left selects points or circle circumferences in the box."
+                    ? "Move: right encloses objects; left selects points or curves in the box."
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
@@ -520,6 +580,14 @@ void MainFrame::UpdateInformation() {
         : IsCircleMode()
             ? (state_.PendingPoint() ? "Circle: choose a point on the circumference. Esc cancels."
                                      : "Circle: choose the centre.")
+        : IsCentreArcMode()
+            ? (!state_.PendingPoint() ? "Arc: choose the centre." : !state_.PendingArcSecond()
+                ? "Arc: choose the start angle and radius. Esc cancels."
+                : "Arc: choose the end angle. Esc cancels.")
+        : IsThreePointArcMode()
+            ? (!state_.PendingPoint() ? "Arc (3 point): choose the beginning." : !state_.PendingArcSecond()
+                ? "Arc (3 point): choose the end. Esc cancels."
+                : "Arc (3 point): choose a middle point on the arc. Esc cancels.")
             : state_.PendingPoint()
                 ? "Line: choose the endpoint. Esc cancels the line."
                 : "Line: choose the start point. Wheel scrolls; Ctrl+wheel zooms.");
@@ -801,6 +869,14 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
         if (frame_->IsCircleMode()) {
             vector2::DrawCirclePreview(*gc, start, *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
+        } else if ((frame_->IsCentreArcMode() || frame_->IsThreePointArcMode()) && frame_->State().PendingArcSecond()) {
+            const auto second = *frame_->State().PendingArcSecond();
+            if (frame_->IsCentreArcMode()) {
+                const auto geometry = vector2::Geometry(vector2::CentreArc{start, second, *candidate_});
+                if (geometry) StrokeArc(*gc, *geometry, offsetX_, offsetY_, pixelsPerUnit_);
+            } else {
+                vector2::DrawThreePointArc(*gc, {start, second, *candidate_}, offsetX_, offsetY_, pixelsPerUnit_);
+            }
         } else {
             gc->StrokeLine(x(start.x), y(start.y), x(candidate_->x), y(candidate_->y));
         }
@@ -898,6 +974,8 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
     else if (frame_->IsCircleMode())
         accepted = frame_->State().ConfirmCirclePoint(*candidate_);
+    else if (frame_->IsCentreArcMode() || frame_->IsThreePointArcMode())
+        accepted = frame_->State().ConfirmArcPoint(*candidate_, frame_->IsCentreArcMode());
     else
         accepted = frame_->State().ConfirmPoint(*candidate_);
     if (!accepted) {
