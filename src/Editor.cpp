@@ -37,6 +37,7 @@ enum {
     ID_Move,
     ID_Group,
     ID_Ungroup,
+    ID_Delete,
     ID_ViewMode,
     ID_ZoomIn,
     ID_ZoomOut,
@@ -55,7 +56,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup, Delete };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -91,6 +92,16 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLine(m, m, hi, m);
             dc.DrawLine(size / 2, m, size / 2, hi);
             dc.DrawLine(m, hi, hi, hi);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Delete) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawRectangle(m + 1, m + 3, hi - m - 2, hi - m - 3);
+            dc.DrawLine(m, m + 1, hi, m + 1);
+            dc.DrawLine(size / 2 - dot, m - 1, size / 2 + dot, m - 1);
+            dc.DrawLine(size / 2, m + 5, size / 2, hi - 2);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -389,6 +400,7 @@ MainFrame::MainFrame()
     edit->AppendCheckItem(ID_Move, "&Move\tM");
     edit->AppendCheckItem(ID_Group, "&Group\tG");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
+    edit->AppendCheckItem(ID_Delete, "&Delete\tD");
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
@@ -467,6 +479,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Group (G): select objects, then click to create a group");
     palette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
         wxNullBitmap, "Ungroup (Shift+G): select groups, then click to release them");
+    palette_->AddCheckTool(ID_Delete, "Delete", MakeToolIcon(ToolIcon::Delete, iconSize),
+        wxNullBitmap, "Delete (D): select objects, then click to delete them");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
 
@@ -520,6 +534,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Delete); }, ID_Delete);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::View); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
     Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
@@ -555,6 +570,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     textFont_ = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
     textFont_.SetPointSize(12);
@@ -689,6 +705,7 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
     palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
+    palette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();
@@ -711,7 +728,7 @@ void MainFrame::UpdateInformation() {
             {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"},
             {ID_Box, "&Box\tB"}, {ID_Circle, "&Circle\tC"}, {ID_Quadrant, "&Quadrant\tQ"},
             {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Group, "&Group\tG"},
-            {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_ViewMode, "&View mode\tV"}};
+            {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
             wxString label(entry.second);
             if (textEntryActive) label = label.BeforeFirst('\t');
@@ -721,6 +738,10 @@ void MainFrame::UpdateInformation() {
     }
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
+        : IsDeleteMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Delete: click to delete the selected objects. Esc cancels."
+                : "Delete: click objects; double-click to finish, or use a box. Esc cancels.")
         : IsGroupMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Group: click to create the group. Esc cancels."
@@ -1026,7 +1047,8 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     const wxSize size = GetClientSize();
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
-    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(), frame_->IsGroupMode() || frame_->IsUngroupMode(), candidate_,
+    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(),
+                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_);
     if (frame_->IsSelectionMode())
         vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_);
@@ -1134,9 +1156,20 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
-        if ((frame_->IsGroupMode() || frame_->IsUngroupMode()) &&
+        if ((frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode()) &&
             frame_->State().GetMoveStage() == vector2::MoveStage::From) {
-            CompleteGrouping();
+            if (frame_->IsDeleteMode()) {
+                switch (frame_->State().DeleteSelection()) {
+                case vector2::DeleteResult::Done:
+                    frame_->SetNotice("Selection deleted. Select more objects or switch tools."); break;
+                case vector2::DeleteResult::HiddenLayer:
+                    frame_->SetNotice("Selection deleted, including objects on a hidden layer."); break;
+                case vector2::DeleteResult::EmptySelection:
+                    frame_->SetNotice("Nothing selected to delete."); break;
+                }
+            } else {
+                CompleteGrouping();
+            }
             UpdateScrollbars();
             frame_->UpdateInformation();
             Refresh(false);

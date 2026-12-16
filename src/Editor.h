@@ -53,11 +53,12 @@ public:
     bool IsMoveMode() const { return mode_ == Mode::Move; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
-    bool IsSelectionMode() const { return IsMoveMode() || IsGroupMode() || IsUngroupMode(); }
+    bool IsDeleteMode() const { return mode_ == Mode::Delete; }
+    bool IsSelectionMode() const { return IsMoveMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup, Delete };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

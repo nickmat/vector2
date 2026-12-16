@@ -14,6 +14,7 @@ namespace vector2 {
 enum class MoveStage { BoxFirst, BoxSecond, From, To };
 enum class MoveResult { Accepted, Rejected, EmptySelection, Done };
 enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
+enum class DeleteResult { Done, HiddenLayer, EmptySelection };
 
 class DrawingState {
 public:
@@ -213,6 +214,29 @@ public:
         if (!found) return GroupResult::NoGroups;
         Push(std::move(edit));
         return GroupResult::Done;
+    }
+
+    DeleteResult DeleteSelection() {
+        if (!selectionComplete_ || selected_.empty()) return DeleteResult::EmptySelection;
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t pointIndex = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            edit.beforeLayers.push_back(document_.layers[layer].elements);
+            for (const auto& element : document_.layers[layer].elements) {
+                if (ElementSelected(element, pointIndex)) {
+                    edit.affectedLayers.push_back(layer);
+                    hidden = hidden || !document_.layers[layer].visible;
+                } else {
+                    edit.afterLayers[layer].push_back(element);
+                }
+            }
+        }
+        if (edit.affectedLayers.empty()) return DeleteResult::EmptySelection;
+        Push(std::move(edit));
+        return hidden ? DeleteResult::HiddenLayer : DeleteResult::Done;
     }
 
     // Copies of the visible elements that contain selected points, shown as they would look after the move.

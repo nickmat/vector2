@@ -404,6 +404,59 @@ int main() {
     }
 
     {
+        vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 10}, {10, 10}}});
+        document.layers[0].elements.push_back(vector2::Element{vector2::Circle{{30, 30}, 5}});
+        vector2::Group inner;
+        inner.children.push_back(vector2::Element{vector2::Line{{0, 20}, {10, 20}}});
+        vector2::Group outer;
+        outer.children.push_back(vector2::Element{std::move(inner)});
+        outer.children.push_back(vector2::Element{vector2::Line{{0, 25}, {10, 25}}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{std::move(outer)}}});
+        document.layers.push_back(vector2::Layer{"Hidden", false, {vector2::Element{vector2::Line{{0, 0}, {10, 0}}}}});
+        vector2::DrawingState deletion;
+        deletion.Reset(document);
+        Check(deletion.DeleteSelection() == vector2::DeleteResult::EmptySelection && !deletion.CanUndo() && !deletion.IsModified(),
+              "empty deletion creates no edit");
+        Check(deletion.SelectTouch({5, 0}, 0.1) && deletion.SelectTouch({5, 20}, 0.1) &&
+              deletion.DeleteSelection() == vector2::DeleteResult::EmptySelection,
+              "delete requires a completed selection");
+        Check(deletion.FinishSelection(), "finish multi-layer delete selection");
+        deletion.Cancel();
+        Check(!deletion.IsModified() && deletion.GetDocument().layers[0].elements.size() == 3 &&
+              deletion.GetDocument().layers[1].elements.size() == 1, "cancel retains selected objects");
+        Check(deletion.SelectTouch({5, 0}, 0.1) && deletion.SelectTouch({5, 20}, 0.1) && deletion.FinishSelection(),
+              "reselect line and nested group for deletion");
+        deletion.SetLayerVisible(1, false);
+        Check(deletion.DeleteSelection() == vector2::DeleteResult::HiddenLayer && deletion.IsModified() &&
+              deletion.GetDocument().layers[0].elements.size() == 2 && deletion.GetDocument().layers[1].elements.empty() &&
+              deletion.GetDocument().layers[2].elements.size() == 1 && deletion.GetMoveStage() == vector2::MoveStage::BoxFirst,
+              "delete removes whole selected objects across layers including hidden-after-selection groups");
+        Check(deletion.Undo() && !deletion.IsModified() && deletion.GetDocument().layers[0].elements.size() == 3 &&
+              deletion.GetDocument().layers[1].elements.size() == 1 && !deletion.GetDocument().layers[1].visible,
+              "undo restores deletion and reports affected hidden layer");
+        const auto* restoredGroup = vector2::As<vector2::Group>(deletion.GetDocument().layers[1].elements[0]);
+        const auto* first = vector2::As<vector2::Line>(deletion.GetDocument().layers[0].elements[0]);
+        const auto* second = vector2::As<vector2::Line>(deletion.GetDocument().layers[0].elements[1]);
+        Check(first && first->start.y == 0 && second && second->start.y == 10 && restoredGroup &&
+              restoredGroup->children.size() == 2 && vector2::As<vector2::Group>(restoredGroup->children[0]),
+              "undo restores original ordering and nested groups");
+        Check(deletion.Redo() && deletion.GetDocument().layers[0].elements.size() == 2 &&
+              deletion.GetDocument().layers[1].elements.empty(), "redo deletes the same objects and reports hidden layer");
+        deletion.Undo();
+        deletion.SetLayerVisible(1, true);
+        deletion.MoveClick({-1, 9});
+        Check(deletion.MoveClick({11, 11}) == vector2::MoveResult::Accepted &&
+              deletion.DeleteSelection() == vector2::DeleteResult::Done &&
+              deletion.GetDocument().layers[0].elements.size() == 2 && !deletion.CanRedo(),
+              "box deletion is one new edit and discards the old redo branch");
+        deletion.Undo();
+        Check(!deletion.IsModified() && deletion.GetDocument().layers[0].elements.size() == 3,
+              "undo box deletion returns to saved state");
+    }
+
+    {
         vector2::DrawingState groups;
         groups.ConfirmPoint({0, 0}); groups.ConfirmPoint({10, 0});
         groups.ConfirmPoint({100, 0}); groups.ConfirmPoint({110, 0});

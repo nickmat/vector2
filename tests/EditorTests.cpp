@@ -619,6 +619,65 @@ int main(int argc, char** argv) {
                 if (toolbar && toolbar->FindById(groupId) && toolbar->FindById(ungroupId)) editPalette = toolbar;
             }
             Check(editPalette != nullptr, "group and ungroup tools are present on the edit palette");
+            const int deleteId = frame->GetMenuBar()->FindMenuItem("Edit", "Delete");
+            Check(deleteId != wxNOT_FOUND && editPalette && editPalette->FindById(deleteId), "delete exists in menu and palette");
+            if (editPalette && deleteId != wxNOT_FOUND) {
+                wxCommandEvent deleteTool(wxEVT_TOOL, deleteId);
+                deleteTool.SetEventObject(editPalette);
+                editPalette->GetEventHandler()->ProcessEvent(deleteTool);
+                Check(frame->IsDeleteMode() && editPalette->GetToolState(deleteId), "delete palette tool selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                      frame->State().SelectedPoints().size() == 2 && !frame->State().IsModified(),
+                      "delete touch selection waits for confirmation");
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst &&
+                      frame->State().GetDocument().layers[0].elements.size() == 2 && !frame->State().IsModified(),
+                      "escape cancels delete without changing the document");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_LEFT_UP, 280, 160);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 420, 210);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 420, 210);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                      frame->State().SelectedPoints().size() == 2 &&
+                      frame->State().GetDocument().layers[0].elements.size() == 2 && !frame->State().IsModified(),
+                      "double-click during box finishes prior delete selection without deleting");
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 210);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 210);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From &&
+                      frame->State().SelectedPoints().size() == 4 && !frame->State().IsModified(),
+                      "delete box selection waits for confirmation");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetDocument().layers[0].elements.empty() && frame->State().IsModified() &&
+                      frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst, "confirmation deletes selected objects");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(frame->State().GetDocument().layers[0].elements.size() == 2 && !frame->State().IsModified(),
+                      "undo restores deletion");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(frame->State().GetDocument().layers[0].elements.empty(), "redo repeats deletion");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                frame->GetEventHandler()->ProcessEvent(line);
+                Check(frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
+                      "switching tools cancels pending deletion");
+                wxCommandEvent deleteMenu(wxEVT_MENU, deleteId);
+                frame->GetEventHandler()->ProcessEvent(deleteMenu);
+                Check(frame->IsDeleteMode() && editPalette->GetToolState(deleteId), "delete menu updates palette");
+            }
             wxCommandEvent group(wxEVT_MENU, groupId);
             if (editPalette) {
                 wxCommandEvent groupTool(wxEVT_TOOL, groupId);
@@ -1124,7 +1183,9 @@ int main(int argc, char** argv) {
         Check(frame->IsTextMode() && frame->State().PendingText() && !frame->State().IsModified(), "text begins at chosen position without modifying document");
         Check(textAnchor && frame->State().PendingText() && frame->State().PendingText()->position.y == textAnchor->y &&
               vector2::TextTop(*frame->State().PendingText()) < textAnchor->y, "empty text caret starts above the chosen baseline");
-        Check(!frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
+        const int textDeleteId = frame->GetMenuBar()->FindMenuItem("Edit", "Delete");
+        Check(!frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
+              !frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
               !frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
               !frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),
               "drawing shortcuts including quadrant are suspended during text entry");
@@ -1151,7 +1212,8 @@ int main(int argc, char** argv) {
         Check(text && text->content == "Ac" && text->size > 0 && !frame->State().PendingText(), "enter commits edited text");
         Check(text && textAnchor && text->position.x == textAnchor->x && text->position.y == textAnchor->y,
               "committed text retains the chosen baseline");
-        Check(frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
+        Check(frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
+              frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
               frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
               frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),
               "drawing shortcuts including quadrant are restored after text entry");
