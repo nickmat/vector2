@@ -42,6 +42,8 @@ public:
     bool IsCircleMode() const { return mode_ == Mode::Circle; }
     bool IsCentreArcMode() const { return mode_ == Mode::CentreArc; }
     bool IsThreePointArcMode() const { return mode_ == Mode::ThreePointArc; }
+    bool IsTextMode() const { return mode_ == Mode::Text; }
+    const wxFont& TextFont() const { return textFont_; }
     bool IsMoveMode() const { return mode_ == Mode::Move; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
@@ -49,8 +51,9 @@ public:
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Circle, CentreArc, ThreePointArc, Move, Group, Ungroup };
+    enum class Mode { View, Line, Polyline, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
     void SetMode(Mode mode);
+    void ChooseTextFont();
     bool ConfirmDiscard();
     bool Save(bool saveAs);
     void OnNew(wxCommandEvent&);
@@ -75,6 +78,8 @@ private:
     wxStaticText* instruction_ = nullptr;
     wxStaticText* details_ = nullptr;
     wxString path_;
+    wxFont textFont_;
+    bool textEntryActive_ = false;
     bool snapEnabled_ = true;
     Mode mode_ = Mode::View;
     vector2::GridMode gridMode_ = vector2::GridMode::Visible;
@@ -112,9 +117,12 @@ private:
     void OnLeave(wxMouseEvent&);
     void OnWheel(wxMouseEvent& event);
     void OnKeyDown(wxKeyEvent& event);
+    void OnChar(wxKeyEvent& event);
     void OnCaptureLost(wxMouseCaptureLostEvent&);
     void OnScroll(wxScrollWinEvent& event);
     void OnSize(wxSizeEvent& event);
+
+    std::optional<wxChar> pendingHighSurrogate_;
 
     struct ScrollAxis {
         double minimum = 0;

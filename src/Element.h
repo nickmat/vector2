@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <variant>
 #include <vector>
+#include <wx/string.h>
 
 namespace vector2 {
 
@@ -24,6 +26,42 @@ struct Circle {
     double radius = 0;
 };
 
+struct Text {
+    Point position;
+    wxString content;
+    wxString family;
+    double size = 0;
+    double width = 0;
+    double height = 0;
+    double descent = 0;
+    bool bold = false;
+    bool italic = false;
+};
+
+inline double TextTop(const Text& text) { return text.position.y - (text.height - text.descent); }
+inline double TextBottom(const Text& text) { return text.position.y + text.descent; }
+
+inline bool ValidText(const Text& text) {
+    if (!FinitePoint(text.position) || text.content.empty() || text.family.empty() ||
+        !std::isfinite(text.size) || text.size <= 0 || !std::isfinite(text.width) || text.width <= 0 ||
+        !std::isfinite(text.height) || text.height <= 0 || !std::isfinite(text.descent) ||
+        text.descent < 0 || text.descent > text.height ||
+        !std::isfinite(text.position.x + text.width) || !std::isfinite(TextTop(text)) ||
+        !std::isfinite(TextBottom(text))) return false;
+    const auto validString = [](const wxString& value) {
+        const std::wstring chars = value.ToStdWstring();
+        for (std::size_t i = 0; i < chars.size(); ++i) {
+            const unsigned long ch = static_cast<unsigned long>(chars[i]);
+            if (ch >= 0xd800 && ch <= 0xdbff) {
+                if (++i == chars.size() || chars[i] < 0xdc00 || chars[i] > 0xdfff) return false;
+            } else if (ch < 32 || ch == 127 || (ch >= 0xdc00 && ch <= 0xdfff) ||
+                       ch == 0xfffe || ch == 0xffff || ch > 0x10ffff) return false;
+        }
+        return true;
+    };
+    return validString(text.content) && validString(text.family);
+}
+
 struct Element;
 
 // A group nests any elements. A symbol is a group copied from a library.
@@ -32,7 +70,7 @@ struct Group {
 };
 
 struct Element {
-    std::variant<Line, Polyline, Group, Circle, CentreArc, ThreePointArc> shape;
+    std::variant<Line, Polyline, Group, Circle, CentreArc, ThreePointArc, Text> shape;
 };
 
 template <class F>
@@ -48,6 +86,8 @@ void ForEachPoint(const Element& element, F&& visit) {
         visit(arc->centre); visit(arc->start); visit(arc->end);
     } else if (const auto* arc = std::get_if<ThreePointArc>(&element.shape)) {
         visit(arc->start); visit(arc->end); visit(arc->middle);
+    } else if (const auto* text = std::get_if<Text>(&element.shape)) {
+        visit(text->position);
     } else {
         for (const auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
     }
@@ -66,6 +106,8 @@ void ForEachPoint(Element& element, F&& visit) {
         visit(arc->centre); visit(arc->start); visit(arc->end);
     } else if (auto* arc = std::get_if<ThreePointArc>(&element.shape)) {
         visit(arc->start); visit(arc->end); visit(arc->middle);
+    } else if (auto* text = std::get_if<Text>(&element.shape)) {
+        visit(text->position);
     } else {
         for (auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
     }
@@ -106,6 +148,9 @@ inline bool HitTest(const Element& element, Point point, double tolerance) {
     }
     if (const auto* circle = As<Circle>(element))
         return std::abs(std::hypot(point.x - circle->centre.x, point.y - circle->centre.y) - circle->radius) <= tolerance;
+    if (const auto* text = As<Text>(element))
+        return point.x >= text->position.x - tolerance && point.x <= text->position.x + text->width + tolerance &&
+               point.y >= TextTop(*text) - tolerance && point.y <= TextBottom(*text) + tolerance;
     if (const auto* arc = As<CentreArc>(element)) {
         const auto geometry = Geometry(*arc);
         return geometry && ArcHit(*geometry, point, tolerance);
@@ -126,6 +171,9 @@ void ForEachExtentPoint(const Element& element, F&& visit) {
     if (const auto* circle = As<Circle>(element)) {
         visit(Point{circle->centre.x - circle->radius, circle->centre.y - circle->radius});
         visit(Point{circle->centre.x + circle->radius, circle->centre.y + circle->radius});
+    } else if (const auto* text = As<Text>(element)) {
+        visit(Point{text->position.x, TextTop(*text)});
+        visit(Point{text->position.x + text->width, TextBottom(*text)});
     } else if (const auto* arc = As<CentreArc>(element)) {
         if (const auto geometry = Geometry(*arc)) ArcExtentPoints(*geometry, visit);
     } else if (const auto* arc = As<ThreePointArc>(element)) {
@@ -139,6 +187,11 @@ void ForEachExtentPoint(const Element& element, F&& visit) {
 }
 
 inline bool ElementInBox(const Element& element, double minX, double minY, double maxX, double maxY, bool crossing) {
+    if (const auto* text = As<Text>(element)) {
+        const double right = text->position.x + text->width, top = TextTop(*text), bottom = TextBottom(*text);
+        return crossing ? text->position.x <= maxX && right >= minX && top <= maxY && bottom >= minY
+                        : text->position.x >= minX && right <= maxX && top >= minY && bottom <= maxY;
+    }
     if (const auto* circle = As<Circle>(element)) {
         const auto& c = circle->centre;
         const double r = circle->radius;

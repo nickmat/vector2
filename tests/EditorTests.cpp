@@ -37,6 +37,12 @@ void Mouse(DrawingCanvas* canvas, wxEventType type, int x, int y) {
     event.SetEventObject(canvas);
     canvas->GetEventHandler()->ProcessEvent(event);
 }
+void Character(DrawingCanvas* canvas, int key, wxChar unicode) {
+    wxKeyEvent event(wxEVT_CHAR);
+    event.m_keyCode = key;
+    event.m_uniChar = unicode;
+    canvas->GetEventHandler()->ProcessEvent(event);
+}
 void Wheel(DrawingCanvas* canvas, int rotation, bool control, bool shift = false) {
     wxMouseEvent event(wxEVT_MOUSEWHEEL);
     event.SetPosition(wxPoint(400, 250));
@@ -872,6 +878,71 @@ int main(int argc, char** argv) {
         Mouse(canvas, wxEVT_LEFT_DOWN, 600, 350);
         canvas->GetEventHandler()->ProcessEvent(escape);
         Check(!frame->State().PendingPoint() && !frame->State().PendingArcSecond(), "escape cancels pending three-point arc");
+        frame->State().Reset();
+        const int textId = frame->GetMenuBar()->FindMenuItem("Draw", "Text");
+        Check(textId != wxNOT_FOUND && circlePalette && circlePalette->FindById(textId), "text tool exists in menu and palette");
+        wxCommandEvent textMode(wxEVT_MENU, textId);
+        frame->GetEventHandler()->ProcessEvent(textMode);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        const auto textAnchor = canvas->Candidate();
+        Check(frame->IsTextMode() && frame->State().PendingText() && !frame->State().IsModified(), "text begins at chosen position without modifying document");
+        Check(textAnchor && frame->State().PendingText() && frame->State().PendingText()->position.y == textAnchor->y &&
+              vector2::TextTop(*frame->State().PendingText()) < textAnchor->y, "empty text caret starts above the chosen baseline");
+        Check(!frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t"), "drawing shortcuts are suspended during text entry");
+        Character(canvas, 'A', 'A');
+        Character(canvas, 'b', 'b');
+        Check(frame->State().PendingText() && frame->State().PendingText()->content == "Ab" && frame->State().PendingText()->width > 0,
+              "typing updates measured text preview");
+        Check(textAnchor && frame->State().PendingText() && frame->State().PendingText()->position.y == textAnchor->y &&
+              vector2::TextTop(*frame->State().PendingText()) < textAnchor->y &&
+              vector2::TextBottom(*frame->State().PendingText()) >= textAnchor->y, "typing retains the chosen baseline");
+        Character(canvas, 0, static_cast<wxChar>(0x00e9));
+        Check(frame->State().PendingText() && frame->State().PendingText()->content == wxString::FromUTF8("Ab\xc3\xa9"),
+              "typing supports non-ASCII characters");
+        Character(canvas, 0, static_cast<wxChar>(0xd83d));
+        Character(canvas, WXK_BACK, WXK_BACK);
+        Check(frame->State().PendingText() && frame->State().PendingText()->content == wxString::FromUTF8("Ab\xc3\xa9"),
+              "backspace cancels an incomplete Unicode character");
+        Character(canvas, WXK_BACK, WXK_BACK);
+        Character(canvas, WXK_BACK, WXK_BACK);
+        Character(canvas, 'c', 'c');
+        Character(canvas, WXK_RETURN, WXK_RETURN);
+        const auto& textElements = frame->State().GetDocument().layers[0].elements;
+        const auto* text = textElements.empty() ? nullptr : vector2::As<vector2::Text>(textElements[0]);
+        Check(text && text->content == "Ac" && text->size > 0 && !frame->State().PendingText(), "enter commits edited text");
+        Check(text && textAnchor && text->position.x == textAnchor->x && text->position.y == textAnchor->y,
+              "committed text retains the chosen baseline");
+        Check(frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t"), "drawing shortcuts are restored after text entry");
+        vector2::Document textDoc = frame->State().GetDocument();
+        if (auto* drawable = std::get_if<vector2::Text>(&textDoc.layers[0].elements[0].shape)) drawable->position = {5, 10};
+        vector2::DrawingState textRender;
+        textRender.Reset(textDoc);
+        const wxImage textImage = RenderMove(textRender);
+        bool ink = false;
+        if (textImage.IsOk()) {
+            for (int y = 5; y < 50; ++y)
+                for (int x = 25; x < 120; ++x)
+                    ink = ink || textImage.GetRed(x, y) < 220;
+        }
+        Check(textImage.IsOk() && ink, "completed text paints visible pixels above its baseline");
+        if (auto* drawable = std::get_if<vector2::Text>(&textDoc.layers[0].elements[0].shape)) drawable->content = "g";
+        textRender.Reset(textDoc);
+        const wxImage descenderImage = RenderMove(textRender);
+        bool descenderInk = false;
+        if (descenderImage.IsOk()) {
+            for (int y = 51; y < 70; ++y)
+                for (int x = 25; x < 100; ++x)
+                    descenderInk = descenderInk || descenderImage.GetRed(x, y) < 220;
+        }
+        Check(descenderImage.IsOk() && descenderInk, "text descenders render below the baseline");
+        frame->GetEventHandler()->ProcessEvent(undo);
+        Check(frame->State().GetDocument().layers[0].elements.empty(), "undo removes text");
+        frame->GetEventHandler()->ProcessEvent(redo);
+        Check(frame->State().GetDocument().layers[0].elements.size() == 1, "redo restores text");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Character(canvas, 'X', 'X');
+        canvas->GetEventHandler()->ProcessEvent(escape);
+        Check(!frame->State().PendingText() && frame->State().GetDocument().layers[0].elements.size() == 1, "escape cancels pending text");
     }
     frame->State().Reset();
     frame->Destroy();

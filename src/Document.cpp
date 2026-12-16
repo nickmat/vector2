@@ -49,6 +49,7 @@ bool IsValidElement(const Element& element, int depth)
                std::isfinite(circle->centre.y - circle->radius) && std::isfinite(circle->centre.y + circle->radius);
     if (const auto* arc = As<CentreArc>(element)) return Geometry(*arc).has_value();
     if (const auto* arc = As<ThreePointArc>(element)) return ValidThreePointArc(*arc);
+    if (const auto* text = As<Text>(element)) return ValidText(*text);
     const auto& group = std::get<Group>(element.shape);
     if (group.children.empty() || depth >= MaxGroupDepth) return false;
     for (const auto& child : group.children) {
@@ -281,6 +282,23 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         node->AddAttribute("cy", FormatNumber(circle->centre.y));
         node->AddAttribute("r", FormatNumber(circle->radius));
         node->AddAttribute("fill", "none");
+    } else if (const auto* text = As<Text>(element)) {
+        auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "text");
+        parent->AddChild(node);
+        node->AddAttribute("x", FormatNumber(text->position.x));
+        node->AddAttribute("y", FormatNumber(text->position.y));
+        node->AddAttribute("font-family", text->family);
+        node->AddAttribute("font-size", FormatNumber(text->size));
+        node->AddAttribute("font-weight", text->bold ? "bold" : "normal");
+        node->AddAttribute("font-style", text->italic ? "italic" : "normal");
+        node->AddAttribute("fill", "black");
+        node->AddAttribute("stroke", "none");
+        node->AddAttribute("xml:space", "preserve");
+        node->AddAttribute("v2:top", FormatNumber(TextTop(*text)));
+        node->AddAttribute("v2:width", FormatNumber(text->width));
+        node->AddAttribute("v2:height", FormatNumber(text->height));
+        node->AddAttribute("v2:descent", FormatNumber(text->descent));
+        node->AddChild(new wxXmlNode(wxXML_TEXT_NODE, "", text->content));
     } else if (const auto* arc = As<CentreArc>(element)) {
         AppendArc(parent, ArcPath(*Geometry(*arc)), "centre", arc->centre, arc->start, arc->end);
     } else if (const auto* arc = As<ThreePointArc>(element)) {
@@ -311,6 +329,37 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             if (group.children.empty())
                 return Fail(error, "Empty SVG groups are not supported.");
             out.push_back(Element{std::move(group)});
+            continue;
+        }
+        if (node->GetName() == "text" &&
+            HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
+                                     "v2:top", "v2:width", "v2:height", "v2:descent"})) {
+            Text text;
+            double top;
+            const wxString weight = node->GetAttribute("font-weight"), style = node->GetAttribute("font-style");
+            const wxXmlNode* content = node->GetChildren();
+            if (!content || content->GetType() != wxXML_TEXT_NODE || content->GetNext() ||
+                !ParseNumber(node->GetAttribute("x"), text.position.x) ||
+                !ParseNumber(node->GetAttribute("y"), text.position.y) ||
+                !ParseNumber(node->GetAttribute("v2:top"), top) ||
+                !ParseNumber(node->GetAttribute("font-size"), text.size) ||
+                !ParseNumber(node->GetAttribute("v2:width"), text.width) ||
+                !ParseNumber(node->GetAttribute("v2:height"), text.height) ||
+                !ParseNumber(node->GetAttribute("v2:descent"), text.descent) ||
+                (weight != "normal" && weight != "bold") || (style != "normal" && style != "italic") ||
+                node->GetAttribute("fill") != "black" || node->GetAttribute("stroke") != "none" ||
+                node->GetAttribute("xml:space") != "preserve")
+                return Fail(error, "Invalid SVG text attributes.");
+            text.family = node->GetAttribute("font-family");
+            text.content = content->GetContent();
+            text.bold = weight == "bold";
+            text.italic = style == "italic";
+            const double expectedBaseline = top + text.height - text.descent;
+            const double scale = std::max({1.0, std::abs(top), std::abs(text.position.y), text.height});
+            if (!ValidText(text) || !std::isfinite(expectedBaseline) ||
+                std::abs(expectedBaseline / scale - text.position.y / scale) > 4 * std::numeric_limits<double>::epsilon())
+                return Fail(error, "Invalid or inconsistent SVG text.");
+            out.push_back(Element{std::move(text)});
             continue;
         }
         if (node->GetChildren())

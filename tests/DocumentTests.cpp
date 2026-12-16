@@ -658,6 +658,89 @@ int main() {
         }
     }
 
+    {
+        vector2::Text text{{10, 25}, wxString::FromUTF8("  H\xc3\xa9llo \xf0\x9f\x98\x80 & <world>  "), "Test Font", 5, 40, 6, 1, true, true};
+        vector2::DrawingState state;
+        vector2::Text pending = text;
+        pending.content.clear();
+        Check(state.BeginText(pending) && !state.IsModified() && state.UpdateText(text), "begin and type text without a document edit");
+        state.SetLayerVisible(0, false);
+        Check(!state.FinishText() && state.PendingText(), "hidden layer keeps text pending");
+        state.SetLayerVisible(0, true);
+        Check(state.FinishText() && state.IsModified(), "finish text on its original layer");
+        Check(state.SelectTouch({25, 23}, 0) && state.FinishSelection(), "select text by its measured box");
+        state.MoveClick({0, 0}); state.MoveClick({2, 3});
+        const auto* moved = vector2::As<vector2::Text>(state.GetDocument().layers[0].elements[0]);
+        Check(moved && moved->position.x == 12 && moved->position.y == 28 && moved->content == text.content,
+              "move text preserves content and style");
+        state.Undo();
+        state.Undo();
+        Check(state.GetDocument().layers[0].elements.empty(), "undo text creation");
+        state.Redo();
+        Check(state.GetDocument().layers[0].elements.size() == 1, "redo text creation");
+        const vector2::Element element{text};
+        Check(vector2::TextTop(text) == 20 && vector2::TextBottom(text) == 26 &&
+              vector2::HitTest(element, {25, 20}, 0) && vector2::HitTest(element, {25, 26}, 0) &&
+              !vector2::HitTest(element, {25, 19}, 0), "text bounds include ascent and descent around the baseline");
+        std::vector<vector2::Point> anchors;
+        vector2::ForEachPoint(element, [&](const vector2::Point& point) { anchors.push_back(point); });
+        Check(anchors.size() == 1 && anchors[0].x == 10 && anchors[0].y == 25, "text selection and snapping anchor is its baseline");
+        Check(vector2::ElementInBox(element, 15, 21, 17, 22, true) &&
+              !vector2::ElementInBox(element, 15, 21, 17, 22, false) &&
+              vector2::ElementInBox(element, 10, 20, 50, 26, false), "text crossing and window selection use text bounds");
+        const vector2::Element group{vector2::Group{{element}}};
+        Check(vector2::HitTest(group, {25, 23}, 0) && vector2::ElementInBox(group, 15, 21, 17, 22, true),
+              "group selection reaches text bounds");
+        vector2::Text invalid = text;
+        invalid.content = "two\nlines";
+        Check(!vector2::ValidText(invalid), "multiline text is invalid");
+        invalid = text;
+        invalid.family = "bad\nfont";
+        Check(!vector2::ValidText(invalid), "invalid font family is rejected");
+        wxString path = wxFileName::CreateTempFileName("vector2-text");
+        Check(!path.empty(), "create text SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            vector2::Document document = state.GetDocument();
+            vector2::Text spaces = text;
+            spaces.content = "   ";
+            document.layers[0].elements.push_back(vector2::Element{spaces});
+            document.layers[0].elements.push_back(group);
+            Check(vector2::SaveSvg(document, path, error) && vector2::LoadSvg(path, loaded, error), "round-trip SVG text");
+            const auto* restored = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Text>(loaded.layers[0].elements[0]);
+            Check(restored && restored->content == text.content && restored->family == text.family && restored->bold && restored->italic &&
+                  restored->position.x == text.position.x && restored->position.y == 25 && restored->width == text.width,
+                  "SVG preserves text, baseline, whitespace, style and bounds");
+            const auto* restoredSpaces = loaded.layers[0].elements.size() > 1 ? vector2::As<vector2::Text>(loaded.layers[0].elements[1]) : nullptr;
+            const auto* restoredGroup = loaded.layers[0].elements.size() > 2 ? vector2::As<vector2::Group>(loaded.layers[0].elements[2]) : nullptr;
+            Check(restoredSpaces && restoredSpaces->content == "   " && restoredGroup &&
+                  vector2::As<vector2::Text>(restoredGroup->children[0]), "SVG preserves whitespace-only and grouped text");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read text SVG");
+            saved.Close();
+            Check(svg.Contains("<text") && svg.Contains("xml:space=\"preserve\"") && svg.Contains("&amp;") &&
+                  svg.Contains("y=\"25\"") && svg.Contains("v2:top=\"20\""), "SVG preserves baseline and previous top-based metadata");
+            wxString legacySvg = svg;
+            Check(legacySvg.Replace("y=\"25\"", "y=\"30\"", false) == 1 &&
+                  legacySvg.Replace("v2:top=\"20\"", "v2:top=\"25\"", false) == 1, "prepare legacy positioned text");
+            wxFile legacy(path, wxFile::write);
+            Check(legacy.IsOpened() && legacy.Write(legacySvg), "write legacy SVG fixture");
+            legacy.Close();
+            Check(vector2::LoadSvg(path, loaded, error), "load previous top-based SVG text");
+            const auto* oldText = loaded.layers[0].elements.empty() ? nullptr : vector2::As<vector2::Text>(loaded.layers[0].elements[0]);
+            Check(oldText && oldText->position.y == 30 && vector2::TextTop(*oldText) == 25,
+                  "legacy SVG keeps its baseline and top position");
+            Check(svg.Replace("v2:height=\"6\"", "v2:height=\"7\"", false) == 1, "alter text bounds");
+            wxFile changed(path, wxFile::write);
+            Check(changed.IsOpened() && changed.Write(svg), "write inconsistent text SVG");
+            changed.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject inconsistent text baseline");
+            Check(wxRemoveFile(path), "remove text SVG fixture");
+        }
+    }
+
     vector2::Document original;
     original.pageWidthMm = 210;
     original.pageHeightMm = 297;

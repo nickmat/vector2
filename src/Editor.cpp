@@ -6,6 +6,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/filename.h>
+#include <wx/fontdlg.h>
 #include <wx/graphics.h>
 #include <wx/iconbndl.h>
 #include <wx/toolbar.h>
@@ -28,6 +29,8 @@ enum {
     ID_Circle,
     ID_CentreArc,
     ID_ThreePointArc,
+    ID_Text,
+    ID_TextFont,
     ID_Move,
     ID_Group,
     ID_Ungroup,
@@ -49,7 +52,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Circle, CentreArc, ThreePointArc, Move, Group, Ungroup };
+enum class ToolIcon { Line, Polyline, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -62,6 +65,14 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
         dc.SetBrush(*wxBLACK_BRUSH);
         const int m = size / 5, hi = size - m - 1;
         const int dot = std::max(2, size / 6);
+        if (icon == ToolIcon::Text) {
+            dc.DrawLine(m, m, hi, m);
+            dc.DrawLine(size / 2, m, size / 2, hi);
+            dc.DrawLine(m, hi, hi, hi);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
         if (icon == ToolIcon::Move) {
             const int c = size / 2, a = std::max(2, size / 6);
             dc.DrawLine(m, c, hi, c);
@@ -188,11 +199,57 @@ void vector2::DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc,
     gc.StrokePath(path);
 }
 
+namespace {
+constexpr double TextFontPixels = 1000;
+
+wxFont TextRenderFont(const vector2::Text& text) {
+    wxFontInfo info(wxSize(0, static_cast<int>(TextFontPixels)));
+    info.FaceName(text.family);
+    if (text.bold) info.Bold();
+    if (text.italic) info.Italic();
+    return wxFont(info);
+}
+
+bool MeasureText(vector2::Text& text) {
+    if (text.family.empty() || !std::isfinite(text.size) || text.size <= 0) return false;
+    wxBitmap bitmap(1, 1);
+    wxMemoryDC dc(bitmap);
+    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+    if (!gc) return false;
+    const wxFont font = TextRenderFont(text);
+    if (!font.IsOk()) return false;
+    gc->SetFont(font, *wxBLACK);
+    double width, height, descent, leading;
+    gc->GetTextExtent(text.content.empty() ? " " : text.content, &width, &height, &descent, &leading);
+    const double factor = text.size / TextFontPixels;
+    text.width = width * factor;
+    text.height = height * factor;
+    text.descent = descent * factor;
+    if (text.content.empty()) {
+        vector2::Text probe = text;
+        probe.content = " ";
+        return vector2::ValidText(probe);
+    }
+    return vector2::ValidText(text);
+}
+
+void DrawTextElement(wxGraphicsContext& gc, const vector2::Text& text, const wxColour& colour,
+                     double offsetX, double offsetY, double scale) {
+    gc.PushState();
+    gc.Translate(offsetX + text.position.x * scale, offsetY + vector2::TextTop(text) * scale);
+    gc.Scale(text.size * scale / TextFontPixels, text.size * scale / TextFontPixels);
+    gc.SetFont(TextRenderFont(text), colour);
+    gc.DrawText(text.content, 0, 0);
+    gc.PopState();
+}
+}
+
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                                    const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
     const auto& doc = state.GetDocument();
     const auto x = [=](double value) { return offsetX + value * scale; };
     const auto y = [=](double value) { return offsetY + value * scale; };
+    wxColour textColour = *wxBLACK;
     std::function<void(const Element&)> draw = [&](const Element& element) {
         if (const auto* line = As<Line>(element)) {
             gc.StrokeLine(x(line->start.x), y(line->start.y), x(line->end.x), y(line->end.y));
@@ -211,6 +268,8 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
             if (const auto geometry = Geometry(*arc)) StrokeArc(gc, *geometry, offsetX, offsetY, scale);
         } else if (const auto* arc = As<ThreePointArc>(element)) {
             DrawThreePointArc(gc, *arc, offsetX, offsetY, scale);
+        } else if (const auto* text = As<Text>(element)) {
+            DrawTextElement(gc, *text, textColour, offsetX, offsetY, scale);
         } else {
             for (const auto& child : std::get<Group>(element.shape).children) draw(child);
         }
@@ -226,11 +285,13 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
             const bool selected = state.ElementSelected(element, pointIndex);
             if (!layer.visible) continue;
             gc.SetPen(showSelection && selected ? selectedPen : normalPen);
+            textColour = showSelection && selected ? wxColour(130, 130, 130) : *wxBLACK;
             draw(element);
         }
     }
     if (moveMode && showSelection && state.MoveFrom() && candidate) {
         const Point delta{candidate->x - state.MoveFrom()->x, candidate->y - state.MoveFrom()->y};
+        textColour = wxColour(40, 100, 210);
         gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
         for (const auto& element : state.MovedPreview(delta)) draw(element);
     }
@@ -282,6 +343,8 @@ MainFrame::MainFrame()
     draw->AppendCheckItem(ID_Circle, "&Circle\tC");
     draw->AppendCheckItem(ID_CentreArc, "Arc (centre)");
     draw->AppendCheckItem(ID_ThreePointArc, "Arc (3 point)");
+    draw->AppendCheckItem(ID_Text, "&Text\tT");
+    draw->Append(ID_TextFont, "Text &font...");
     auto* view = new wxMenu;
     view->AppendCheckItem(ID_ViewMode, "&View mode\tV");
     view->AppendSeparator();
@@ -334,6 +397,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Arc (centre): choose centre, start and end angle");
     palette_->AddCheckTool(ID_ThreePointArc, "Arc (3 point)", MakeToolIcon(ToolIcon::ThreePointArc, iconSize),
         wxNullBitmap, "Arc (3 point): choose beginning, end and middle");
+    palette_->AddCheckTool(ID_Text, "Text", MakeToolIcon(ToolIcon::Text, iconSize),
+        wxNullBitmap, "Text (T): choose position, type, then press Enter");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
         wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
@@ -386,6 +451,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Circle); }, ID_Circle);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::CentreArc); }, ID_CentreArc);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::ThreePointArc); }, ID_ThreePointArc);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Text); }, ID_Text);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ChooseTextFont(); }, ID_TextFont);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
@@ -417,10 +484,13 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Circle); }, ID_Circle);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::CentreArc); }, ID_CentreArc);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::ThreePointArc); }, ID_ThreePointArc);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Text); }, ID_Text);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
+    textFont_ = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    textFont_.SetPointSize(12);
     Centre();
     RefreshLayerList();
     UpdateInformation();
@@ -545,6 +615,7 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_Circle, mode_ == Mode::Circle);
     palette_->ToggleTool(ID_CentreArc, mode_ == Mode::CentreArc);
     palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
+    palette_->ToggleTool(ID_Text, mode_ == Mode::Text);
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
     palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
@@ -554,7 +625,29 @@ void MainFrame::SetMode(Mode mode) {
     canvas_->RefreshCandidate();
 }
 
+void MainFrame::ChooseTextFont() {
+    wxFontData data;
+    data.SetInitialFont(textFont_);
+    data.EnableEffects(false);
+    wxFontDialog dialog(this, data);
+    if (dialog.ShowModal() == wxID_OK) textFont_ = dialog.GetFontData().GetChosenFont();
+    canvas_->SetFocus();
+}
+
 void MainFrame::UpdateInformation() {
+    const bool textEntryActive = IsTextMode() && state_.PendingText().has_value();
+    if (textEntryActive != textEntryActive_) {
+        const std::pair<int, const char*> labels[] = {
+            {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Circle, "&Circle\tC"},
+            {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Group, "&Group\tG"},
+            {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_ViewMode, "&View mode\tV"}};
+        for (const auto& entry : labels) {
+            wxString label(entry.second);
+            if (textEntryActive) label = label.BeforeFirst('\t');
+            GetMenuBar()->FindItem(entry.first)->SetItemLabel(label);
+        }
+        textEntryActive_ = textEntryActive;
+    }
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
         : IsGroupMode()
@@ -573,6 +666,9 @@ void MainFrame::UpdateInformation() {
                     : state_.GetMoveStage() == vector2::MoveStage::From
                         ? "Move: choose the 'from' point. Esc cancels."
                         : "Move: choose the 'to' point to finish. Esc cancels.")
+        : IsTextMode()
+            ? (state_.PendingText() ? "Text: type, then press Enter to finish. Backspace deletes; Esc cancels."
+                                    : "Text: choose the start of the baseline. Use Draw > Text font to change the font.")
         : IsPolylineMode()
             ? (state_.PendingPolyline().empty()
                 ? "Polyline: choose the start point."
@@ -705,6 +801,7 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_LEAVE_WINDOW, &DrawingCanvas::OnLeave, this);
     Bind(wxEVT_MOUSEWHEEL, &DrawingCanvas::OnWheel, this);
     Bind(wxEVT_KEY_DOWN, &DrawingCanvas::OnKeyDown, this);
+    Bind(wxEVT_CHAR, &DrawingCanvas::OnChar, this);
     Bind(wxEVT_MOUSE_CAPTURE_LOST, &DrawingCanvas::OnCaptureLost, this);
     Bind(wxEVT_SCROLLWIN_TOP, &DrawingCanvas::OnScroll, this);
     Bind(wxEVT_SCROLLWIN_BOTTOM, &DrawingCanvas::OnScroll, this);
@@ -864,7 +961,14 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         strokePolyline(pending);
         if (candidate_) gc->StrokeLine(x(pending.back().x), y(pending.back().y), x(candidate_->x), y(candidate_->y));
     }
-    if (frame_->State().PendingPoint() && candidate_) {
+    if (frame_->State().PendingText()) {
+        const auto& text = *frame_->State().PendingText();
+        DrawTextElement(*gc, text, wxColour(40, 100, 210), offsetX_, offsetY_, pixelsPerUnit_);
+        gc->SetPen(wxPen(wxColour(40, 100, 210), 1));
+        gc->StrokeLine(x(text.position.x + (text.content.empty() ? 0 : text.width)), y(vector2::TextTop(text)),
+                       x(text.position.x + (text.content.empty() ? 0 : text.width)), y(vector2::TextBottom(text)));
+    }
+    if (!frame_->IsTextMode() && frame_->State().PendingPoint() && candidate_) {
         const auto& start = *frame_->State().PendingPoint();
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
         if (frame_->IsCircleMode()) {
@@ -970,7 +1074,18 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         return;
     }
     bool accepted;
-    if (frame_->IsPolylineMode())
+    if (frame_->IsTextMode()) {
+        if (frame_->State().PendingText()) return;
+        pendingHighSurrogate_.reset();
+        const wxFont& font = frame_->TextFont();
+        vector2::Text text;
+        text.position = *candidate_;
+        text.family = font.GetFaceName();
+        text.size = font.GetFractionalPointSize() * 25.4 / 72 * frame_->State().GetDocument().drawingScale;
+        text.bold = font.GetWeight() >= wxFONTWEIGHT_BOLD;
+        text.italic = font.GetStyle() != wxFONTSTYLE_NORMAL;
+        accepted = MeasureText(text) && frame_->State().BeginText(std::move(text));
+    } else if (frame_->IsPolylineMode())
         accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
     else if (frame_->IsCircleMode())
         accepted = frame_->State().ConfirmCirclePoint(*candidate_);
@@ -981,6 +1096,8 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     if (!accepted) {
         if (frame_->State().DrawingLayerHidden())
             frame_->SetNotice("The layer is hidden. Show it (or pick another layer) to draw.");
+        else if (frame_->IsTextMode())
+            frame_->SetNotice("Could not start text. Check the selected font and size.");
         else if (!frame_->IsPolylineMode())
             wxBell();
     }
@@ -1074,12 +1191,82 @@ void DrawingCanvas::OnWheel(wxMouseEvent& event) {
 void DrawingCanvas::OnKeyDown(wxKeyEvent& event) {
     if (event.GetKeyCode() == WXK_ESCAPE) {
         StopSelectionDrag();
+        pendingHighSurrogate_.reset();
         frame_->State().Cancel();
         frame_->SetNotice({});
         UpdateScrollbars();
         RefreshCandidate();
     } else event.Skip();
 }
+void DrawingCanvas::OnChar(wxKeyEvent& event) {
+    if (!frame_->IsTextMode() || !frame_->State().PendingText() ||
+        (event.ControlDown() && !event.AltDown()) || event.MetaDown()) {
+        event.Skip();
+        return;
+    }
+    const int key = event.GetKeyCode();
+    if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER) {
+        if (pendingHighSurrogate_) {
+            pendingHighSurrogate_.reset();
+            frame_->SetNotice("Incomplete Unicode character; please type it again.");
+            return;
+        }
+        if (frame_->State().PendingText()->content.empty()) frame_->State().Cancel();
+        else if (!frame_->State().FinishText()) {
+            frame_->SetNotice("Cannot finish text. Show its layer and check the text is valid.");
+            return;
+        }
+        UpdateScrollbars();
+        frame_->UpdateInformation();
+        Refresh(false);
+        return;
+    }
+    vector2::Text text = *frame_->State().PendingText();
+    if (key == WXK_BACK) {
+        if (pendingHighSurrogate_) {
+            pendingHighSurrogate_.reset();
+            return;
+        }
+        if (!text.content.empty()) {
+            std::wstring chars = text.content.ToStdWstring();
+            const wchar_t last = chars.back();
+            chars.pop_back();
+            if (last >= 0xdc00 && last <= 0xdfff && !chars.empty() && chars.back() >= 0xd800 && chars.back() <= 0xdbff)
+                chars.pop_back();
+            text.content = wxString(chars);
+        }
+    } else {
+        const int unicode = event.GetUnicodeKey();
+        if (unicode == WXK_NONE || unicode < 32 || unicode == 127) { event.Skip(); return; }
+        if (unicode >= 0xd800 && unicode <= 0xdbff) {
+            pendingHighSurrogate_ = static_cast<wxChar>(unicode);
+            return;
+        }
+        if (unicode >= 0xdc00 && unicode <= 0xdfff) {
+            if (!pendingHighSurrogate_) {
+                frame_->SetNotice("Incomplete Unicode character; please type it again.");
+                return;
+            }
+            const unsigned long codepoint = 0x10000 +
+                ((static_cast<unsigned long>(*pendingHighSurrogate_) - 0xd800) << 10) + (unicode - 0xdc00);
+            pendingHighSurrogate_.reset();
+            text.content += wxUniChar(codepoint);
+        } else {
+            if (pendingHighSurrogate_) {
+                pendingHighSurrogate_.reset();
+                frame_->SetNotice("Incomplete Unicode character; please type it again.");
+                return;
+            }
+            text.content += wxUniChar(unicode);
+        }
+    }
+    if (!MeasureText(text) || !frame_->State().UpdateText(text))
+        frame_->SetNotice("Could not measure the text in the selected font.");
+    else
+        frame_->SetNotice({});
+    Refresh(false);
+}
+
 void DrawingCanvas::OnCaptureLost(wxMouseCaptureLostEvent&) {
     if (selectionPress_) {
         selectionPress_ = false;

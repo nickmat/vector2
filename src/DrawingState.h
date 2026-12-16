@@ -22,6 +22,7 @@ public:
     const std::optional<Point>& PendingPoint() const { return pendingPoint_; }
     const std::optional<Point>& PendingArcSecond() const { return pendingArcSecond_; }
     const std::vector<Point>& PendingPolyline() const { return pendingPolyline_; }
+    const std::optional<Text>& PendingText() const { return pendingText_; }
     bool CanUndo() const { return cursor_ > 0; }
     bool CanRedo() const { return cursor_ < history_.size(); }
     bool IsModified() const { return !savedCursor_ || *savedCursor_ != cursor_; }
@@ -42,7 +43,7 @@ public:
     }
 
     void MarkSaved() { savedCursor_ = cursor_; }
-    void Cancel() { pendingPoint_.reset(); pendingArcSecond_.reset(); pendingPolyline_.clear(); ResetMove(); }
+    void Cancel() { pendingPoint_.reset(); pendingArcSecond_.reset(); pendingPolyline_.clear(); pendingText_.reset(); ResetMove(); }
 
     MoveStage GetMoveStage() const {
         if (selectionComplete_) return moveFrom_ ? MoveStage::To : MoveStage::From;
@@ -286,6 +287,31 @@ public:
         edit.layer = from;
         edit.target = to;
         Push(std::move(edit));
+        return true;
+    }
+
+    bool BeginText(Text text) {
+        if (DrawingLayerHidden() || pendingPoint_ || !FinitePoint(text.position)) return false;
+        pendingLayer_ = activeLayer_;
+        pendingPoint_ = text.position;
+        lastPoint_ = text.position;
+        pendingText_ = std::move(text);
+        return true;
+    }
+
+    bool UpdateText(const Text& text) {
+        if (!pendingText_ || text.position.x != pendingText_->position.x || text.position.y != pendingText_->position.y ||
+            (!text.content.empty() && !ValidText(text))) return false;
+        *pendingText_ = text;
+        return true;
+    }
+
+    bool FinishText() {
+        if (!pendingText_ || DrawingLayerHidden() || !ValidText(*pendingText_)) return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{*pendingText_};
+        Push(std::move(edit), false);
         return true;
     }
 
@@ -564,6 +590,7 @@ private:
     std::optional<Point> pendingPoint_;
     std::optional<Point> pendingArcSecond_;
     std::vector<Point> pendingPolyline_;
+    std::optional<Text> pendingText_;
     std::optional<Point> boxStart_;
     std::optional<Point> boxEnd_;
     std::optional<Point> moveFrom_;
