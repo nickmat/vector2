@@ -95,6 +95,21 @@ wxImage RenderPolygonPreview(bool closed) {
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderBoxPreview(vector2::Point first, vector2::Point opposite) {
+    wxBitmap bitmap(160, 160);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            gc->SetPen(wxPen(*wxBLACK, 2));
+            vector2::DrawPolylinePreview(*gc, vector2::BoxPolygon(first, opposite).points, {}, true, 10, 10, 4);
+        } else Check(false, "create box preview graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 wxImage RenderCirclePreview() {
     wxBitmap bitmap(100, 100);
     wxMemoryDC dc(bitmap);
@@ -106,6 +121,21 @@ wxImage RenderCirclePreview() {
             gc->SetPen(wxPen(*wxBLACK, 2));
             vector2::DrawCirclePreview(*gc, {10, 10}, {15, 10}, 10, 10, 4);
         } else Check(false, "create circle preview graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
+wxImage RenderQuadrantPreview() {
+    wxBitmap bitmap(160, 160);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) {
+            gc->SetPen(wxPen(*wxBLACK, 2));
+            vector2::DrawQuadrantPreview(*gc, {15, 15}, {25, 15}, 10, 10, 4);
+        } else Check(false, "create quadrant preview graphics context");
     }
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
@@ -219,6 +249,12 @@ int main(int argc, char** argv) {
     const wxImage polygonImage = RenderMove(polygonRender);
     const wxImage polygonPreview = RenderPolygonPreview(true);
     const wxImage openPreview = RenderPolygonPreview(false);
+    const wxImage boxPreview = RenderBoxPreview({5, 5}, {25, 25});
+    const wxImage reverseBoxPreview = RenderBoxPreview({25, 25}, {5, 5});
+    Check(boxPreview.IsOk() && reverseBoxPreview.IsOk() && boxPreview.GetRed(70, 30) < 230 &&
+          boxPreview.GetRed(110, 70) < 230 && boxPreview.GetRed(70, 110) < 230 && boxPreview.GetRed(30, 70) < 230 &&
+          boxPreview.GetRed(70, 70) == 255 && reverseBoxPreview.GetRed(30, 70) < 230,
+          "box preview draws four unfilled edges in either direction");
     Check(polygonImage.IsOk() && polygonPreview.IsOk() && openPreview.IsOk() &&
           polygonImage.GetRed(70, 70) < 230 && polygonPreview.GetRed(70, 70) < 230 && openPreview.GetRed(70, 70) == 255 &&
           polygonImage.GetRed(85, 55) == 255, "polygon and preview draw closing edge without filling interior");
@@ -247,8 +283,10 @@ int main(int argc, char** argv) {
     vector2::DrawingState arcRender;
     arcRender.Reset(arcDocument);
     const wxImage arcImage = RenderMove(arcRender);
-    Check(arcImage.IsOk() && arcImage.GetRed(98, 98) < 230 && arcImage.GetRed(42, 42) == 255,
-          "centre arc renders the intended clockwise quadrant only");
+    const wxImage quadrantPreview = RenderQuadrantPreview();
+    Check(arcImage.IsOk() && quadrantPreview.IsOk() && arcImage.GetRed(98, 98) < 230 &&
+          arcImage.GetRed(42, 42) == 255 && quadrantPreview.GetRed(98, 98) < 230 && quadrantPreview.GetRed(42, 42) == 255,
+          "quadrant preview and centre arc render the same clockwise quarter");
     arcDocument.layers[0].elements[0] = vector2::Element{vector2::ThreePointArc{{25, 15}, {15, 25}, {5, 15}}};
     arcRender.Reset(arcDocument);
     const wxImage majorArcImage = RenderMove(arcRender);
@@ -443,6 +481,42 @@ int main(int argc, char** argv) {
             Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
             canvas->GetEventHandler()->ProcessEvent(escape);
             Check(frame->State().PendingPolyline().empty(), "escape cancels polygon preview");
+            frame->State().Reset();
+        }
+        const int boxId = frame->GetMenuBar()->FindMenuItem("Draw", "Box");
+        Check(boxId != wxNOT_FOUND, "find box command");
+        if (boxId != wxNOT_FOUND) {
+            bool paletteHasBox = false;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(boxId)) paletteHasBox = true;
+            }
+            Check(paletteHasBox, "box tool exists on palette");
+            frame->State().Reset();
+            wxCommandEvent box(wxEVT_MENU, boxId);
+            frame->GetEventHandler()->ProcessEvent(box);
+            Check(frame->IsBoxMode(), "box mode selected");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+            const auto first = frame->State().PendingPoint();
+            Check(first && !frame->State().IsModified(), "first click begins box without modifying document");
+            Mouse(canvas, wxEVT_MOTION, 500, 300);
+            const auto opposite = canvas->Candidate();
+            Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+            Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+            const auto& elements = frame->State().GetDocument().layers[0].elements;
+            const auto* shape = elements.empty() ? nullptr : vector2::As<vector2::Polygon>(elements[0]);
+            Check(shape && shape->points.size() == 4 && first && opposite &&
+                  shape->points[0].x == first->x && shape->points[0].y == first->y &&
+                  shape->points[2].x == opposite->x && shape->points[2].y == opposite->y &&
+                  !frame->State().PendingPoint(), "second click creates box polygon from chosen corners");
+            frame->GetEventHandler()->ProcessEvent(undo);
+            Check(frame->State().GetDocument().layers[0].elements.empty(), "undo removes box");
+            frame->GetEventHandler()->ProcessEvent(redo);
+            Check(vector2::CountOf<vector2::Polygon>(frame->State().GetDocument()) == 1, "redo restores box polygon");
+            Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+            canvas->GetEventHandler()->ProcessEvent(escape);
+            Check(!frame->State().PendingPoint(), "escape cancels box preview");
             frame->State().Reset();
         }
         Check(viewId != wxNOT_FOUND && lineId != wxNOT_FOUND, "find mode menu commands");
@@ -904,6 +978,30 @@ int main(int argc, char** argv) {
         canvas->GetEventHandler()->ProcessEvent(escape);
         Check(frame->IsCircleMode() && !frame->State().PendingPoint(), "escape cancels pending circle");
         frame->State().Reset();
+        const int quadrantId = frame->GetMenuBar()->FindMenuItem("Draw", "Quadrant");
+        Check(quadrantId != wxNOT_FOUND && circlePalette && circlePalette->FindById(quadrantId),
+              "quadrant tool exists in menu and palette");
+        if (circlePalette && quadrantId != wxNOT_FOUND) {
+            wxCommandEvent quadrantTool(wxEVT_TOOL, quadrantId);
+            quadrantTool.SetEventObject(circlePalette);
+            circlePalette->GetEventHandler()->ProcessEvent(quadrantTool);
+        }
+        Check(frame->IsQuadrantMode() && circlePalette && circlePalette->GetToolState(quadrantId), "quadrant palette selects mode");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Check(frame->State().PendingPoint() && !frame->State().IsModified(), "quadrant centre starts preview");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Check(frame->State().PendingPoint() && !frame->State().IsModified(), "quadrant rejects zero radius");
+        Mouse(canvas, wxEVT_MOTION, 450, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
+        const auto& quadrantElements = frame->State().GetDocument().layers[0].elements;
+        const auto* quadrant = quadrantElements.empty() ? nullptr : vector2::As<vector2::CentreArc>(quadrantElements[0]);
+        const auto quadrantGeometry = quadrant ? vector2::Geometry(*quadrant) : std::nullopt;
+        Check(quadrantGeometry && std::abs(quadrantGeometry->sweep - vector2::ArcPi / 2) < 1e-10 &&
+              !frame->State().PendingPoint(), "second click commits a quarter centre arc");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        canvas->GetEventHandler()->ProcessEvent(escape);
+        Check(frame->IsQuadrantMode() && !frame->State().PendingPoint(), "escape cancels pending quadrant");
+        frame->State().Reset();
         const int centreArcId = frame->GetMenuBar()->FindMenuItem("Draw", "Arc (centre)");
         const int threeArcId = frame->GetMenuBar()->FindMenuItem("Draw", "Arc (3 point)");
         Check(centreArcId != wxNOT_FOUND && threeArcId != wxNOT_FOUND && circlePalette &&
@@ -946,7 +1044,10 @@ int main(int argc, char** argv) {
         Check(frame->IsTextMode() && frame->State().PendingText() && !frame->State().IsModified(), "text begins at chosen position without modifying document");
         Check(textAnchor && frame->State().PendingText() && frame->State().PendingText()->position.y == textAnchor->y &&
               vector2::TextTop(*frame->State().PendingText()) < textAnchor->y, "empty text caret starts above the chosen baseline");
-        Check(!frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t"), "drawing shortcuts are suspended during text entry");
+        Check(!frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
+              !frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
+              !frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),
+              "drawing shortcuts including quadrant are suspended during text entry");
         Character(canvas, 'A', 'A');
         Character(canvas, 'b', 'b');
         Check(frame->State().PendingText() && frame->State().PendingText()->content == "Ab" && frame->State().PendingText()->width > 0,
@@ -970,7 +1071,10 @@ int main(int argc, char** argv) {
         Check(text && text->content == "Ac" && text->size > 0 && !frame->State().PendingText(), "enter commits edited text");
         Check(text && textAnchor && text->position.x == textAnchor->x && text->position.y == textAnchor->y,
               "committed text retains the chosen baseline");
-        Check(frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t"), "drawing shortcuts are restored after text entry");
+        Check(frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
+              frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
+              frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),
+              "drawing shortcuts including quadrant are restored after text entry");
         vector2::Document textDoc = frame->State().GetDocument();
         if (auto* drawable = std::get_if<vector2::Text>(&textDoc.layers[0].elements[0].shape)) drawable->position = {5, 10};
         vector2::DrawingState textRender;

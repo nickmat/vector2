@@ -27,8 +27,10 @@ enum {
     ID_Line,
     ID_Polyline,
     ID_Polygon,
+    ID_Box,
     ID_Circle,
     ID_CentreArc,
+    ID_Quadrant,
     ID_ThreePointArc,
     ID_Text,
     ID_TextFont,
@@ -53,7 +55,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -71,6 +73,16 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLines(4, points);
             for (int i = 0; i < 3; ++i)
                 dc.DrawRectangle(points[i].x - dot / 2, points[i].y - dot / 2, dot, dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Box) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawRectangle(m, m, hi - m, hi - m);
+            dc.SetBrush(*wxBLACK_BRUSH);
+            dc.DrawRectangle(m - dot / 2, m - dot / 2, dot, dot);
+            dc.DrawRectangle(hi - dot / 2, hi - dot / 2, dot, dot);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -100,6 +112,16 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawCircle(size / 2, size / 2, (hi - m) / 2);
             dc.SetBrush(*wxBLACK_BRUSH);
             dc.DrawRectangle(size / 2 - dot / 2, size / 2 - dot / 2, dot, dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Quadrant) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawArc(hi, size / 2, size / 2, m, size / 2, size / 2);
+            dc.SetBrush(*wxBLACK_BRUSH);
+            dc.DrawRectangle(size / 2 - dot / 2, size / 2 - dot / 2, dot, dot);
+            dc.DrawRectangle(hi - dot / 2, size / 2 - dot / 2, dot, dot);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -190,6 +212,11 @@ void StrokeArc(wxGraphicsContext& gc, const vector2::ArcGeometry& arc, double of
                 arc.start, arc.start + arc.sweep, arc.sweep > 0);
     gc.StrokePath(path);
 }
+}
+
+void vector2::DrawQuadrantPreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale) {
+    const auto arc = QuadrantArc(centre, candidate);
+    if (arc) StrokeArc(gc, *Geometry(*arc), offsetX, offsetY, scale);
 }
 
 void vector2::DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale) {
@@ -366,8 +393,10 @@ MainFrame::MainFrame()
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
     draw->AppendCheckItem(ID_Polygon, "P&olygon\tShift+P");
+    draw->AppendCheckItem(ID_Box, "&Box\tB");
     draw->AppendCheckItem(ID_Circle, "&Circle\tC");
     draw->AppendCheckItem(ID_CentreArc, "Arc (centre)");
+    draw->AppendCheckItem(ID_Quadrant, "&Quadrant\tQ");
     draw->AppendCheckItem(ID_ThreePointArc, "Arc (3 point)");
     draw->AppendCheckItem(ID_Text, "&Text\tT");
     draw->Append(ID_TextFont, "Text &font...");
@@ -419,10 +448,14 @@ MainFrame::MainFrame()
         wxNullBitmap, "Polyline (P)");
     palette_->AddCheckTool(ID_Polygon, "Polygon", MakeToolIcon(ToolIcon::Polygon, iconSize),
         wxNullBitmap, "Polygon (Shift+P): click vertices and double-click to close");
+    palette_->AddCheckTool(ID_Box, "Box", MakeToolIcon(ToolIcon::Box, iconSize),
+        wxNullBitmap, "Box (B): choose two opposite corners");
     palette_->AddCheckTool(ID_Circle, "Circle", MakeToolIcon(ToolIcon::Circle, iconSize),
         wxNullBitmap, "Circle (C): choose the centre, then the radius");
     palette_->AddCheckTool(ID_CentreArc, "Arc (centre)", MakeToolIcon(ToolIcon::CentreArc, iconSize),
         wxNullBitmap, "Arc (centre): choose centre, start and end angle");
+    palette_->AddCheckTool(ID_Quadrant, "Quadrant", MakeToolIcon(ToolIcon::Quadrant, iconSize),
+        wxNullBitmap, "Quadrant (Q): choose centre and start point");
     palette_->AddCheckTool(ID_ThreePointArc, "Arc (3 point)", MakeToolIcon(ToolIcon::ThreePointArc, iconSize),
         wxNullBitmap, "Arc (3 point): choose beginning, end and middle");
     palette_->AddCheckTool(ID_Text, "Text", MakeToolIcon(ToolIcon::Text, iconSize),
@@ -477,8 +510,10 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Line); }, ID_Line);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Polygon); }, ID_Polygon);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Box); }, ID_Box);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Circle); }, ID_Circle);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::CentreArc); }, ID_CentreArc);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Quadrant); }, ID_Quadrant);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::ThreePointArc); }, ID_ThreePointArc);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Text); }, ID_Text);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { ChooseTextFont(); }, ID_TextFont);
@@ -511,8 +546,10 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Line); }, ID_Line);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polyline); }, ID_Polyline);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Polygon); }, ID_Polygon);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Box); }, ID_Box);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Circle); }, ID_Circle);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::CentreArc); }, ID_CentreArc);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Quadrant); }, ID_Quadrant);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::ThreePointArc); }, ID_ThreePointArc);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Text); }, ID_Text);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
@@ -643,8 +680,10 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_Line, mode_ == Mode::Line);
     palette_->ToggleTool(ID_Polyline, mode_ == Mode::Polyline);
     palette_->ToggleTool(ID_Polygon, mode_ == Mode::Polygon);
+    palette_->ToggleTool(ID_Box, mode_ == Mode::Box);
     palette_->ToggleTool(ID_Circle, mode_ == Mode::Circle);
     palette_->ToggleTool(ID_CentreArc, mode_ == Mode::CentreArc);
+    palette_->ToggleTool(ID_Quadrant, mode_ == Mode::Quadrant);
     palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
     palette_->ToggleTool(ID_Text, mode_ == Mode::Text);
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
@@ -669,7 +708,8 @@ void MainFrame::UpdateInformation() {
     const bool textEntryActive = IsTextMode() && state_.PendingText().has_value();
     if (textEntryActive != textEntryActive_) {
         const std::pair<int, const char*> labels[] = {
-            {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"}, {ID_Circle, "&Circle\tC"},
+            {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"},
+            {ID_Box, "&Box\tB"}, {ID_Circle, "&Circle\tC"}, {ID_Quadrant, "&Quadrant\tQ"},
             {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Group, "&Group\tG"},
             {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
@@ -708,9 +748,15 @@ void MainFrame::UpdateInformation() {
             ? (state_.PendingPolyline().empty()
                 ? "Polyline: choose the start point."
                 : "Polyline: click for points; double-click to finish. Esc cancels.")
+        : IsBoxMode()
+            ? (state_.PendingPoint() ? "Box: choose the opposite corner. Esc cancels."
+                                     : "Box: choose the first corner.")
         : IsCircleMode()
             ? (state_.PendingPoint() ? "Circle: choose a point on the circumference. Esc cancels."
                                      : "Circle: choose the centre.")
+        : IsQuadrantMode()
+            ? (state_.PendingPoint() ? "Quadrant: choose the start point and radius. Esc cancels."
+                                     : "Quadrant: choose the centre.")
         : IsCentreArcMode()
             ? (!state_.PendingPoint() ? "Arc: choose the centre." : !state_.PendingArcSecond()
                 ? "Arc: choose the start angle and radius. Esc cancels."
@@ -998,8 +1044,13 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     if (!frame_->IsTextMode() && frame_->State().PendingPoint() && candidate_) {
         const auto& start = *frame_->State().PendingPoint();
         gc->SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
-        if (frame_->IsCircleMode()) {
+        if (frame_->IsBoxMode()) {
+            vector2::DrawPolylinePreview(*gc, vector2::BoxPolygon(start, *candidate_).points, {}, true,
+                                         offsetX_, offsetY_, pixelsPerUnit_);
+        } else if (frame_->IsCircleMode()) {
             vector2::DrawCirclePreview(*gc, start, *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
+        } else if (frame_->IsQuadrantMode()) {
+            vector2::DrawQuadrantPreview(*gc, start, *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
         } else if ((frame_->IsCentreArcMode() || frame_->IsThreePointArcMode()) && frame_->State().PendingArcSecond()) {
             const auto second = *frame_->State().PendingArcSecond();
             if (frame_->IsCentreArcMode()) {
@@ -1114,8 +1165,12 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         accepted = MeasureText(text) && frame_->State().BeginText(std::move(text));
     } else if (frame_->IsPolylineMode() || frame_->IsPolygonMode())
         accepted = frame_->State().ConfirmPolylinePoint(*candidate_);
+    else if (frame_->IsBoxMode())
+        accepted = frame_->State().ConfirmBoxPoint(*candidate_);
     else if (frame_->IsCircleMode())
         accepted = frame_->State().ConfirmCirclePoint(*candidate_);
+    else if (frame_->IsQuadrantMode())
+        accepted = frame_->State().ConfirmQuadrantPoint(*candidate_);
     else if (frame_->IsCentreArcMode() || frame_->IsThreePointArcMode())
         accepted = frame_->State().ConfirmArcPoint(*candidate_, frame_->IsCentreArcMode());
     else
@@ -1125,6 +1180,8 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             frame_->SetNotice("The layer is hidden. Show it (or pick another layer) to draw.");
         else if (frame_->IsTextMode())
             frame_->SetNotice("Could not start text. Check the selected font and size.");
+        else if (frame_->IsBoxMode())
+            frame_->SetNotice("Choose a corner with a different horizontal and vertical position.");
         else if (!frame_->IsPolylineMode() && !frame_->IsPolygonMode())
             wxBell();
     }

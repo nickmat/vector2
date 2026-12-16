@@ -13,6 +13,7 @@ class wxCheckListBox;
 namespace vector2 {
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
 void DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
+void DrawQuadrantPreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale);
 void DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point>& points, const std::optional<Point>& candidate,
                          bool closed, double offsetX, double offsetY, double scale);
@@ -42,8 +43,10 @@ public:
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
     bool IsPolygonMode() const { return mode_ == Mode::Polygon; }
+    bool IsBoxMode() const { return mode_ == Mode::Box; }
     bool IsCircleMode() const { return mode_ == Mode::Circle; }
     bool IsCentreArcMode() const { return mode_ == Mode::CentreArc; }
+    bool IsQuadrantMode() const { return mode_ == Mode::Quadrant; }
     bool IsThreePointArcMode() const { return mode_ == Mode::ThreePointArc; }
     bool IsTextMode() const { return mode_ == Mode::Text; }
     const wxFont& TextFont() const { return textFont_; }
@@ -54,7 +57,7 @@ public:
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Circle, CentreArc, ThreePointArc, Text, Move, Group, Ungroup };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

@@ -25,6 +25,10 @@ struct Polygon {
     std::vector<Point> points;
 };
 
+inline Polygon BoxPolygon(Point first, Point opposite) {
+    return Polygon{{first, {opposite.x, first.y}, opposite, {first.x, opposite.y}}};
+}
+
 struct Circle {
     Point centre;
     double radius = 0;

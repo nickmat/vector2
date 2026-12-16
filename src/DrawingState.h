@@ -335,6 +335,25 @@ public:
         return true;
     }
 
+    bool ConfirmBoxPoint(Point point) {
+        if (DrawingLayerHidden() || !FinitePoint(point)) return false;
+        if (!pendingPoint_) {
+            pendingLayer_ = activeLayer_;
+            pendingPoint_ = point;
+            lastPoint_ = point;
+            return true;
+        }
+        const double width = point.x - pendingPoint_->x, height = point.y - pendingPoint_->y;
+        if (!std::isfinite(width) || !std::isfinite(height) || std::abs(width) < 1e-9 || std::abs(height) < 1e-9)
+            return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{BoxPolygon(*pendingPoint_, point)};
+        lastPoint_ = point;
+        Push(std::move(edit), false);
+        return true;
+    }
+
     bool ConfirmCirclePoint(Point point) {
         if (!pendingPoint_) {
             if (DrawingLayerHidden() || !std::isfinite(point.x) || !std::isfinite(point.y)) return false;
@@ -350,6 +369,24 @@ public:
         Edit edit{Edit::Kind::AddElement};
         edit.layer = pendingLayer_;
         edit.element = Element{Circle{*pendingPoint_, radius}};
+        lastPoint_ = point;
+        Push(std::move(edit), false);
+        return true;
+    }
+
+    bool ConfirmQuadrantPoint(Point point) {
+        if (DrawingLayerHidden() || !FinitePoint(point)) return false;
+        if (!pendingPoint_) {
+            pendingLayer_ = activeLayer_;
+            pendingPoint_ = point;
+            lastPoint_ = point;
+            return true;
+        }
+        const auto arc = QuadrantArc(*pendingPoint_, point);
+        if (!arc) return false;
+        Edit edit{Edit::Kind::AddElement};
+        edit.layer = pendingLayer_;
+        edit.element = Element{*arc};
         lastPoint_ = point;
         Push(std::move(edit), false);
         return true;

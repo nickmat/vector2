@@ -147,6 +147,86 @@ int main() {
     }
 
     {
+        const vector2::Point oppositeCorners[] = {{20, 30}, {-20, 30}, {-20, -30}, {20, -30}};
+        for (const auto& opposite : oppositeCorners) {
+            vector2::DrawingState box;
+            Check(box.ConfirmBoxPoint({0, 0}) && !box.IsModified(), "first box corner starts a preview");
+            Check(box.ConfirmBoxPoint(opposite) && box.GetDocument().layers[0].elements.size() == 1,
+                  "opposite corner completes box in any direction");
+            const auto* shape = vector2::As<vector2::Polygon>(box.GetDocument().layers[0].elements[0]);
+            Check(shape && shape->points.size() == 4 && shape->points[0].x == 0 && shape->points[0].y == 0 &&
+                  shape->points[1].x == opposite.x && shape->points[1].y == 0 &&
+                  shape->points[2].x == opposite.x && shape->points[2].y == opposite.y &&
+                  shape->points[3].x == 0 && shape->points[3].y == opposite.y,
+                  "box is a polygon with four ordered corners");
+            Check(box.LastPoint() && box.LastPoint()->x == opposite.x && box.LastPoint()->y == opposite.y,
+                  "box records the opposite corner as the last point");
+            Check(box.SelectTouch({0, opposite.y / 2}, 0.01) && box.SelectedPoints().size() == 4 && box.FinishSelection(),
+                  "select box polygon on closing edge");
+            box.MoveClick({0, 0}); box.MoveClick({2, 3});
+            shape = vector2::As<vector2::Polygon>(box.GetDocument().layers[0].elements[0]);
+            Check(shape && shape->points[0].x == 2 && shape->points[2].y == opposite.y + 3,
+                  "move translates box as a polygon");
+            box.Undo(); box.Undo();
+            Check(box.GetDocument().layers[0].elements.empty(), "undo removes box in one creation step");
+            box.Redo();
+            Check(vector2::CountOf<vector2::Polygon>(box.GetDocument()) == 1, "redo restores box polygon");
+        }
+        vector2::DrawingState box;
+        Check(!box.ConfirmBoxPoint({std::numeric_limits<double>::infinity(), 0}) && !box.PendingPoint(),
+              "reject non-finite first corner");
+        Check(box.AddLayer("Boxes") && box.ConfirmBoxPoint({10, 20}), "begin box on active layer");
+        box.SetActiveLayer(0);
+        Check(!box.ConfirmBoxPoint({10, 30}) && !box.ConfirmBoxPoint({20, 20}) &&
+              !box.ConfirmBoxPoint({20, std::numeric_limits<double>::infinity()}) && box.PendingPoint(),
+              "zero width, zero height and non-finite corners keep box pending");
+        box.SetLayerVisible(1, false);
+        Check(!box.ConfirmBoxPoint({30, 40}) && box.PendingPoint(), "hidden initial layer blocks box completion");
+        box.SetLayerVisible(1, true);
+        Check(box.ConfirmBoxPoint({30, 40}) && box.GetDocument().layers[0].elements.empty() &&
+              vector2::CountOf<vector2::Polygon>(box.GetDocument().layers[1].elements) == 1,
+              "box completes on its original layer");
+        const auto& boxElement = box.GetDocument().layers[1].elements[0];
+        Check(vector2::ElementInBox(boxElement, 9, 19, 31, 41, false) &&
+              !vector2::ElementInBox(boxElement, 9, 19, 15, 25, false) &&
+              vector2::ElementInBox(boxElement, 9, 19, 15, 25, true),
+              "box uses polygon window and crossing selection");
+        vector2::Document groupDoc;
+        groupDoc.layers[0].elements = {boxElement, vector2::Element{vector2::Line{{50, 20}, {60, 20}}}};
+        vector2::DrawingState grouping;
+        grouping.Reset(groupDoc);
+        Check(grouping.SelectTouch({10, 30}, 0.01) && grouping.SelectTouch({55, 20}, 0.01) &&
+              grouping.FinishSelection() && grouping.GroupSelection() == vector2::GroupResult::Done,
+              "box polygon can be grouped");
+        Check(grouping.SelectTouch({10, 30}, 0.01) && grouping.FinishSelection() &&
+              grouping.UngroupSelection() == vector2::GroupResult::Done &&
+              vector2::As<vector2::Polygon>(grouping.GetDocument().layers[0].elements[0]),
+              "ungroup preserves box polygon");
+        wxString path = wxFileName::CreateTempFileName("vector2-box");
+        Check(!path.empty(), "create box SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(box.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "round-trip box polygon in SVG");
+            const auto* shape = loaded.layers.size() > 1 && !loaded.layers[1].elements.empty()
+                ? vector2::As<vector2::Polygon>(loaded.layers[1].elements[0]) : nullptr;
+            Check(shape && shape->points.size() == 4 && shape->points[2].x == 30 && shape->points[2].y == 40,
+                  "SVG preserves box as ordinary polygon");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg), "read box SVG");
+            saved.Close();
+            Check(svg.Contains("<polygon") && svg.Contains("10,20 30,20 30,40 10,40"),
+                  "SVG box uses polygon representation");
+            Check(wxRemoveFile(path), "remove box SVG fixture");
+        }
+        Check(box.ConfirmBoxPoint({1, 2}), "begin another box");
+        box.Cancel();
+        Check(!box.PendingPoint(), "cancel discards box preview");
+    }
+
+    {
         vector2::DrawingState layers;
         layers.MarkSaved();
         Check(layers.AddLayer("Notes") && layers.GetDocument().layers.size() == 2 && layers.ActiveLayer() == 1 &&
@@ -569,6 +649,67 @@ int main() {
             Check(!vector2::SaveSvg(invalid, circlePath, error) && !error.empty(), "reject invalid circle on save");
             Check(wxRemoveFile(circlePath), "remove circle SVG fixture");
         }
+    }
+
+    {
+        const vector2::Point starts[] = {{10, 0}, {0, 10}, {-10, 0}, {0, -10}, {3, 4}};
+        const vector2::Point ends[] = {{0, 10}, {-10, 0}, {0, -10}, {10, 0}, {-4, 3}};
+        for (std::size_t i = 0; i < 5; ++i) {
+            const auto arc = vector2::QuadrantArc({0, 0}, starts[i]);
+            const auto geometry = arc ? vector2::Geometry(*arc) : std::nullopt;
+            Check(arc && geometry && arc->end.x == ends[i].x && arc->end.y == ends[i].y &&
+                  std::abs(geometry->sweep - vector2::ArcPi / 2) < 1e-10,
+                  "quadrant rotates start clockwise by 90 degrees");
+        }
+        vector2::DrawingState quadrants;
+        Check(!quadrants.ConfirmQuadrantPoint({std::numeric_limits<double>::infinity(), 0}) && !quadrants.PendingPoint(),
+              "reject non-finite quadrant centre");
+        Check(quadrants.AddLayer("Quadrants") && quadrants.ConfirmQuadrantPoint({10, 20}), "begin quadrant on active layer");
+        quadrants.SetActiveLayer(0);
+        Check(!quadrants.ConfirmQuadrantPoint({10, 20}) &&
+              !quadrants.ConfirmQuadrantPoint({std::numeric_limits<double>::infinity(), 20}) && quadrants.PendingPoint(),
+              "invalid radius leaves quadrant pending");
+        quadrants.SetLayerVisible(1, false);
+        Check(!quadrants.ConfirmQuadrantPoint({13, 24}) && quadrants.PendingPoint(), "hidden initial layer retains quadrant");
+        quadrants.SetLayerVisible(1, true);
+        Check(quadrants.ConfirmQuadrantPoint({13, 24}) && !quadrants.PendingPoint() &&
+              quadrants.GetDocument().layers[0].elements.empty(), "quadrant commits to initial layer");
+        const auto* arc = vector2::As<vector2::CentreArc>(quadrants.GetDocument().layers[1].elements[0]);
+        Check(arc && arc->centre.x == 10 && arc->centre.y == 20 && arc->start.x == 13 && arc->start.y == 24 &&
+              arc->end.x == 6 && arc->end.y == 23, "quadrant is an ordinary centre arc");
+        quadrants.Undo();
+        Check(quadrants.GetDocument().layers[1].elements.empty(), "undo quadrant in one step");
+        quadrants.Redo();
+        Check(quadrants.GetDocument().layers[1].elements.size() == 1, "redo quadrant");
+        Check(quadrants.SelectTouch({13, 24}, 0.1) && quadrants.FinishSelection(), "select quadrant by its curve");
+        quadrants.MoveClick({0, 0}); quadrants.MoveClick({2, 3});
+        arc = vector2::As<vector2::CentreArc>(quadrants.GetDocument().layers[1].elements[0]);
+        Check(arc && arc->centre.x == 12 && arc->centre.y == 23 && arc->end.x == 8 && arc->end.y == 26,
+              "move translates quadrant as a centre arc");
+        quadrants.Undo();
+        wxString path = wxFileName::CreateTempFileName("vector2-quadrant");
+        Check(!path.empty(), "create quadrant SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(quadrants.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "round-trip quadrant SVG");
+            const auto* loadedArc = loaded.layers.size() > 1 && !loaded.layers[1].elements.empty()
+                ? vector2::As<vector2::CentreArc>(loaded.layers[1].elements[0]) : nullptr;
+            Check(loadedArc && loadedArc->start.x == 13 && loadedArc->end.x == 6 && loadedArc->end.y == 23,
+                  "SVG preserves quadrant as centre arc");
+            Check(wxRemoveFile(path), "remove quadrant SVG fixture");
+        }
+        Check(quadrants.ConfirmQuadrantPoint({0, 0}), "start another quadrant");
+        quadrants.Cancel();
+        Check(!quadrants.PendingPoint(), "cancel pending quadrant");
+        Check(quadrants.ConfirmQuadrantPoint({30, 20}) && quadrants.ConfirmQuadrantPoint({35, 20}) &&
+              quadrants.SelectTouch({13, 24}, 0.1) && quadrants.SelectTouch({35, 20}, 0.1) &&
+              quadrants.FinishSelection() && quadrants.GroupSelection() == vector2::GroupResult::Done,
+              "group quadrants as ordinary centre arcs");
+        const auto* group = vector2::As<vector2::Group>(quadrants.GetDocument().layers[0].elements[0]);
+        Check(group && group->children.size() == 2 && vector2::As<vector2::CentreArc>(group->children[0]) &&
+              vector2::As<vector2::CentreArc>(group->children[1]), "group preserves centre arc types");
     }
 
     {
