@@ -158,6 +158,20 @@ bool HasOnlyAttributes(const wxXmlNode* node, std::initializer_list<const char*>
     return true;
 }
 
+wxString TextTransform(const Text& text)
+{
+    wxString transform;
+    if (text.angle != 0)
+        transform = "rotate(" + FormatNumber(text.angle * 180 / ArcPi) + " " +
+                    FormatNumber(text.position.x) + " " + FormatNumber(text.position.y) + ")";
+    if (text.mirrored) {
+        if (!transform.empty()) transform += " ";
+        transform += "translate(0 " + FormatNumber(text.position.y) + ") scale(1 -1) translate(0 " +
+                     FormatNumber(-text.position.y) + ")";
+    }
+    return transform;
+}
+
 bool ParseViewBox(const wxString& text, double (&values)[4])
 {
     size_t pos = 0;
@@ -303,10 +317,10 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         node->AddAttribute("v2:width", FormatNumber(text->width));
         node->AddAttribute("v2:height", FormatNumber(text->height));
         node->AddAttribute("v2:descent", FormatNumber(text->descent));
-        if (text->angle != 0) {
-            const wxString rotation = FormatNumber(text->angle * 180 / ArcPi);
+        if (text->angle != 0 || text->mirrored) {
             node->AddAttribute("v2:angle", FormatNumber(text->angle));
-            node->AddAttribute("transform", "rotate(" + rotation + " " + FormatNumber(text->position.x) + " " + FormatNumber(text->position.y) + ")");
+            if (text->mirrored) node->AddAttribute("v2:mirrored", "true");
+            node->AddAttribute("transform", TextTransform(*text));
         }
         node->AddChild(new wxXmlNode(wxXML_TEXT_NODE, "", text->content));
     } else if (const auto* arc = As<CentreArc>(element)) {
@@ -345,7 +359,9 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             (HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
                                       "v2:top", "v2:width", "v2:height", "v2:descent"}) ||
              HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
-                                      "v2:top", "v2:width", "v2:height", "v2:descent", "v2:angle", "transform"}))) {
+                                      "v2:top", "v2:width", "v2:height", "v2:descent", "v2:angle", "transform"}) ||
+             HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
+                                      "v2:top", "v2:width", "v2:height", "v2:descent", "v2:angle", "v2:mirrored", "transform"}))) {
             Text text;
             double top;
             const wxString weight = node->GetAttribute("font-weight"), style = node->GetAttribute("font-style");
@@ -367,10 +383,11 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             text.bold = weight == "bold";
             text.italic = style == "italic";
             if (node->HasAttribute("v2:angle") || node->HasAttribute("transform")) {
-                if (!ParseNumber(node->GetAttribute("v2:angle"), text.angle) || text.angle == 0 ||
-                    node->GetAttribute("transform") != "rotate(" + FormatNumber(text.angle * 180 / ArcPi) + " " +
-                        FormatNumber(text.position.x) + " " + FormatNumber(text.position.y) + ")")
-                    return Fail(error, "Invalid or inconsistent SVG text rotation.");
+                text.mirrored = node->HasAttribute("v2:mirrored");
+                if (!ParseNumber(node->GetAttribute("v2:angle"), text.angle) ||
+                    (text.mirrored && node->GetAttribute("v2:mirrored") != "true") ||
+                    (!text.mirrored && text.angle == 0) || node->GetAttribute("transform") != TextTransform(text))
+                    return Fail(error, "Invalid or inconsistent SVG text transform.");
             }
             const double expectedBaseline = top + text.height - text.descent;
             const double scale = std::max({1.0, std::abs(top), std::abs(text.position.y), text.height});

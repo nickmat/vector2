@@ -37,6 +37,7 @@ enum {
     ID_Move,
     ID_Copy,
     ID_Rotate,
+    ID_Mirror,
     ID_Group,
     ID_Ungroup,
     ID_Delete,
@@ -58,7 +59,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Group, Ungroup, Delete };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Mirror, Group, Ungroup, Delete };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -104,6 +105,19 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLine(hi, size / 2, hi - dot, size / 2 - dot);
             dc.DrawLine(hi, size / 2, hi - dot, size / 2 + dot);
             dc.DrawLine(size / 2, size / 2, size / 2, m);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Mirror) {
+            const int c = size / 2;
+            dc.DrawLine(c, m / 2, c, size - m / 2);
+            dc.DrawLine(m, hi, m, m);
+            dc.DrawLine(m, m, c - 2, hi);
+            dc.DrawLine(c - 2, hi, m, hi);
+            dc.DrawLine(hi, hi, hi, m);
+            dc.DrawLine(hi, m, c + 2, hi);
+            dc.DrawLine(c + 2, hi, hi, hi);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -312,6 +326,7 @@ void DrawTextElement(wxGraphicsContext& gc, const vector2::Text& text, const wxC
     gc.PushState();
     gc.Translate(offsetX + text.position.x * scale, offsetY + text.position.y * scale);
     gc.Rotate(text.angle);
+    if (text.mirrored) gc.Scale(1, -1);
     gc.Translate(0, (text.descent - text.height) * scale);
     gc.Scale(text.size * scale / TextFontPixels, text.size * scale / TextFontPixels);
     gc.SetFont(TextRenderFont(text), colour);
@@ -333,7 +348,8 @@ void vector2::DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point
 }
 
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
-                                   const std::optional<Point>& candidate, double offsetX, double offsetY, double scale, bool rotateMode) {
+                                   const std::optional<Point>& candidate, double offsetX, double offsetY, double scale,
+                                   bool rotateMode, bool mirrorMode) {
     const auto& doc = state.GetDocument();
     const auto x = [=](double value) { return offsetX + value * scale; };
     const auto y = [=](double value) { return offsetY + value * scale; };
@@ -386,10 +402,11 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
         gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
         for (const auto& element : state.MovedPreview(delta)) draw(element);
     }
-    if (rotateMode && state.MoveFrom() && candidate) {
+    if ((rotateMode || mirrorMode) && state.MoveFrom() && candidate) {
         textColour = wxColour(40, 100, 210);
         gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
-        for (const auto& element : state.RotatedPreview(*candidate)) draw(element);
+        const auto preview = mirrorMode ? state.MirroredPreview(*candidate) : state.RotatedPreview(*candidate);
+        for (const auto& element : preview) draw(element);
     }
 }
 
@@ -433,6 +450,7 @@ MainFrame::MainFrame()
     edit->AppendCheckItem(ID_Move, "&Move\tM");
     edit->AppendCheckItem(ID_Copy, "&Copy\tShift+C");
     edit->AppendCheckItem(ID_Rotate, "&Rotate\tR");
+    edit->AppendCheckItem(ID_Mirror, "Mi&rror\tShift+M");
     edit->AppendCheckItem(ID_Group, "&Group\tG");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
     edit->AppendCheckItem(ID_Delete, "&Delete\tD");
@@ -518,6 +536,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Copy (Shift+C): select objects, then pick from and to points");
     editPalette_->AddCheckTool(ID_Rotate, "Rotate", MakeToolIcon(ToolIcon::Rotate, iconSize),
         wxNullBitmap, "Rotate (R): select objects, choose centre and angle");
+    editPalette_->AddCheckTool(ID_Mirror, "Mirror", MakeToolIcon(ToolIcon::Mirror, iconSize),
+        wxNullBitmap, "Mirror (Shift+M): select objects, then choose two points on the mirror line");
     editPalette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
         wxNullBitmap, "Group (G): select objects, then click to create a group");
     editPalette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
@@ -577,6 +597,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Copy); }, ID_Copy);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Rotate); }, ID_Rotate);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Delete); }, ID_Delete);
@@ -615,6 +636,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Copy); }, ID_Copy);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Rotate); }, ID_Rotate);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
@@ -752,6 +774,7 @@ void MainFrame::SetMode(Mode mode) {
     editPalette_->ToggleTool(ID_Move, mode_ == Mode::Move);
     editPalette_->ToggleTool(ID_Copy, mode_ == Mode::Copy);
     editPalette_->ToggleTool(ID_Rotate, mode_ == Mode::Rotate);
+    editPalette_->ToggleTool(ID_Mirror, mode_ == Mode::Mirror);
     editPalette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     editPalette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
     editPalette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
@@ -776,7 +799,8 @@ void MainFrame::UpdateInformation() {
         const std::pair<int, const char*> labels[] = {
             {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"},
             {ID_Box, "&Box\tB"}, {ID_Circle, "&Circle\tC"}, {ID_Quadrant, "&Quadrant\tQ"},
-            {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Copy, "&Copy\tShift+C"}, {ID_Rotate, "&Rotate\tR"}, {ID_Group, "&Group\tG"},
+            {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Copy, "&Copy\tShift+C"}, {ID_Rotate, "&Rotate\tR"},
+            {ID_Mirror, "Mi&rror\tShift+M"}, {ID_Group, "&Group\tG"},
             {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
             wxString label(entry.second);
@@ -799,6 +823,12 @@ void MainFrame::UpdateInformation() {
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Ungroup: click to release the selected groups. Esc cancels."
                 : "Ungroup: click groups; double-click an object or empty space to finish, or use a box. Esc cancels.")
+        : IsMirrorMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Mirror: choose the first point on the mirror line. Esc cancels."
+                : state_.GetMoveStage() == vector2::MoveStage::To
+                    ? "Mirror: choose the second point on the mirror line. Esc cancels."
+                    : "Mirror: select objects; double-click to finish, or use a box. Esc cancels.")
         : IsRotateMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Rotate: choose the rotation point. Esc cancels."
@@ -1111,9 +1141,9 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
     vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode() || frame_->IsCopyMode(),
-                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode(), candidate_,
-                                  offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode());
-    if (frame_->IsRotateMode() && frame_->State().MoveFrom() && candidate_)
+                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode() || frame_->IsMirrorMode(), candidate_,
+                                  offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode(), frame_->IsMirrorMode());
+    if ((frame_->IsRotateMode() || frame_->IsMirrorMode()) && frame_->State().MoveFrom() && candidate_)
         vector2::DrawRotationGuide(*gc, *frame_->State().MoveFrom(), *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     if (frame_->IsSelectionMode())
         vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_);
@@ -1241,6 +1271,21 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             return;
         }
         const auto stage = frame_->State().GetMoveStage();
+        if (frame_->IsMirrorMode() && stage == vector2::MoveStage::To) {
+            switch (frame_->State().MirrorTo(*candidate_)) {
+            case vector2::CopyResult::Done: break;
+            case vector2::CopyResult::HiddenLayer:
+                frame_->SetNotice("Mirrored selection, including objects on a hidden layer."); break;
+            case vector2::CopyResult::InvalidGeometry:
+                frame_->SetNotice("Choose a distinct mirror-line point that produces valid geometry."); break;
+            case vector2::CopyResult::NotReady:
+                frame_->SetNotice("Nothing selected to mirror."); break;
+            }
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+            return;
+        }
         if (frame_->IsRotateMode() && stage == vector2::MoveStage::To) {
             switch (frame_->State().RotateTo(*candidate_)) {
             case vector2::RotateResult::Done: break;

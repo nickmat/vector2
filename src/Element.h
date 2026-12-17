@@ -45,6 +45,7 @@ struct Text {
     bool bold = false;
     bool italic = false;
     double angle = 0;
+    bool mirrored = false;
 };
 
 inline double TextTop(const Text& text) { return text.position.y - (text.height - text.descent); }
@@ -52,6 +53,7 @@ inline double TextBottom(const Text& text) { return text.position.y + text.desce
 
 inline Point TextPoint(const Text& text, double x, double y) {
     const double c = std::cos(text.angle), s = std::sin(text.angle);
+    if (text.mirrored) y = -y;
     return {text.position.x + x * c - y * s, text.position.y + x * s + y * c};
 }
 
@@ -178,7 +180,9 @@ inline bool HitTest(const Element& element, Point point, double tolerance) {
     if (const auto* text = As<Text>(element)) {
         const double dx = point.x - text->position.x, dy = point.y - text->position.y;
         const double c = std::cos(text->angle), s = std::sin(text->angle);
-        const double x = dx * c + dy * s, y = -dx * s + dy * c;
+        const double x = dx * c + dy * s;
+        double y = -dx * s + dy * c;
+        if (text->mirrored) y = -y;
         return x >= -tolerance && x <= text->width + tolerance &&
                y >= text->descent - text->height - tolerance && y <= text->descent + tolerance;
     }

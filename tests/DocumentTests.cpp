@@ -497,6 +497,115 @@ int main() {
 
     {
         vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{1, 2}, {4, 2}}});
+        vector2::Group group;
+        group.children.push_back(vector2::Element{vector2::CentreArc{{0, 0}, {10, 0}, {0, 20}}});
+        group.children.push_back(vector2::Element{vector2::ThreePointArc{{1, 1}, {3, 1}, {2, 2}}});
+        group.children.push_back(vector2::Element{vector2::Circle{{5, 5}, 2}});
+        group.children.push_back(vector2::Element{vector2::Polygon{{{2, 2}, {3, 4}, {5, 3}}}});
+        group.children.push_back(vector2::Element{vector2::Polyline{{{6, 2}, {7, 4}}}});
+        group.children.push_back(vector2::Element{vector2::Text{{12, 4}, "Mirror", "Test Font", 5, 10, 6, 1, false, false, vector2::ArcPi / 4}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{group}}});
+        vector2::DrawingState mirror;
+        mirror.Reset(document);
+        Check(mirror.MirrorTo({1, 0}) == vector2::CopyResult::NotReady, "mirror requires selection and first point");
+        Check(mirror.SelectTouch({2, 2}, 0.1) && mirror.SelectTouch({10, 0}, 0.1) && mirror.FinishSelection() &&
+              mirror.MoveClick({0, 0}) == vector2::MoveResult::Accepted, "prepare multi-layer mirror");
+        Check(mirror.MirrorTo({0, 0}) == vector2::CopyResult::InvalidGeometry &&
+              mirror.MirrorTo({std::numeric_limits<double>::infinity(), 0}) == vector2::CopyResult::InvalidGeometry &&
+              mirror.GetMoveStage() == vector2::MoveStage::To && !mirror.IsModified(), "invalid mirror guide retains selection");
+        const auto preview = mirror.MirroredPreview({1, 0});
+        const auto* previewLine = preview.empty() ? nullptr : vector2::As<vector2::Line>(preview[0]);
+        Check(preview.size() == 2 && previewLine && previewLine->start.x == 1 && previewLine->start.y == -2,
+              "mirror preview reflects across the chosen line");
+        mirror.SetLayerVisible(1, false);
+        Check(mirror.MirrorTo({1, 0}) == vector2::CopyResult::HiddenLayer &&
+              mirror.GetDocument().layers[0].elements.size() == 2 && mirror.GetDocument().layers[1].elements.size() == 2,
+              "mirror copies selected objects to their original layers including hidden layers");
+        const auto* line = vector2::As<vector2::Line>(mirror.GetDocument().layers[0].elements[1]);
+        const auto* reflected = vector2::As<vector2::Group>(mirror.GetDocument().layers[1].elements[1]);
+        const auto* arc = reflected ? vector2::As<vector2::CentreArc>(reflected->children[0]) : nullptr;
+        const auto* three = reflected ? vector2::As<vector2::ThreePointArc>(reflected->children[1]) : nullptr;
+        const auto* circle = reflected ? vector2::As<vector2::Circle>(reflected->children[2]) : nullptr;
+        const auto* polygon = reflected ? vector2::As<vector2::Polygon>(reflected->children[3]) : nullptr;
+        const auto* polyline = reflected ? vector2::As<vector2::Polyline>(reflected->children[4]) : nullptr;
+        const auto* text = reflected ? vector2::As<vector2::Text>(reflected->children[5]) : nullptr;
+        const auto geometry = arc ? vector2::Geometry(*arc) : std::optional<vector2::ArcGeometry>{};
+        Check(line && line->start.y == -2 && arc && geometry && std::abs(geometry->radius - 10) < 1e-10 &&
+              std::abs(geometry->sweep - vector2::ArcPi / 2) < 1e-10 &&
+              three && three->middle.y == -2 && circle && circle->centre.y == -5 && circle->radius == 2 &&
+              polygon && polygon->points[1].y == -4 && polyline && polyline->points[1].y == -4 &&
+              text && text->mirrored && std::abs(text->angle - 7 * vector2::ArcPi / 4) < 1e-10,
+              "mirror preserves arc sweep and reflects all grouped element types");
+        if (text) {
+            const vector2::Point p = vector2::TextPoint(*text, 3, -2);
+            const vector2::Point original = vector2::TextPoint(*vector2::As<vector2::Text>(group.children[5]), 3, -2);
+            Check(std::abs(p.x - original.x) < 1e-10 && std::abs(p.y + original.y) < 1e-10 &&
+                  vector2::HitTest(vector2::Element{*text}, p, 0.001), "reflected text bounds and hit testing match its geometry");
+        }
+        wxString path = wxFileName::CreateTempFileName("vector2-mirror");
+        Check(!path.empty(), "create mirrored SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(mirror.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "mirrored elements round-trip through SVG");
+            const auto* loadedGroup = loaded.layers.size() > 1 && loaded.layers[1].elements.size() > 1
+                ? vector2::As<vector2::Group>(loaded.layers[1].elements[1]) : nullptr;
+            const auto* loadedText = loadedGroup ? vector2::As<vector2::Text>(loadedGroup->children[5]) : nullptr;
+            Check(loadedText && loadedText->mirrored && std::abs(loadedText->angle - 7 * vector2::ArcPi / 4) < 1e-10,
+                  "SVG preserves reflected text orientation");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg) && svg.Contains("scale(1 -1)"), "SVG exposes reflected text transform");
+            saved.Close();
+            Check(svg.Replace("scale(1 -1)", "scale(1 1)") == 1, "alter reflected text transform");
+            wxFile changed(path, wxFile::write);
+            Check(changed.IsOpened() && changed.Write(svg), "write inconsistent reflected SVG");
+            changed.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject inconsistent reflected text transform");
+            Check(wxRemoveFile(path), "remove mirrored SVG fixture");
+        }
+        Check(mirror.Undo() && !mirror.IsModified() && mirror.GetDocument().layers[0].elements.size() == 1 &&
+              mirror.Redo() && mirror.GetDocument().layers[1].elements.size() == 2, "mirror is one undoable edit");
+        mirror.Undo();
+        mirror.SetLayerVisible(1, true);
+        Check(mirror.SelectTouch({2, 2}, 0.1) && mirror.FinishSelection() && mirror.MoveClick({0, 0}) == vector2::MoveResult::Accepted &&
+              mirror.MirrorTo({1, 1}) == vector2::CopyResult::Done, "diagonal mirror succeeds");
+        line = vector2::As<vector2::Line>(mirror.GetDocument().layers[0].elements[1]);
+        Check(line && std::abs(line->start.x - 2) < 1e-10 && std::abs(line->start.y - 1) < 1e-10,
+              "diagonal mirror exchanges coordinates");
+    }
+
+    {
+        vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Text{{20, 20}, "Text", "Test Font", 5, 10, 6, 1, false, false}});
+        vector2::DrawingState mirror;
+        mirror.Reset(document);
+        Check(mirror.SelectTouch({22, 18}, 0.1) && mirror.FinishSelection() &&
+              mirror.MoveClick({0, 0}) == vector2::MoveResult::Accepted && mirror.MirrorTo({1, 0}) == vector2::CopyResult::Done,
+              "mirror unrotated text");
+        wxString path = wxFileName::CreateTempFileName("vector2-mirror-zero");
+        Check(!path.empty(), "create unrotated mirrored text SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(mirror.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "round-trip mirrored text with zero angle");
+            const auto* text = loaded.layers[0].elements.size() > 1 ? vector2::As<vector2::Text>(loaded.layers[0].elements[1]) : nullptr;
+            Check(text && text->mirrored && text->angle == 0, "zero-angle reflected text metadata retained");
+            Check(wxRemoveFile(path), "remove unrotated mirrored SVG fixture");
+        }
+        Check(mirror.SelectTouch({22, -18}, 0.1) && mirror.FinishSelection() &&
+              mirror.MoveClick({0, 0}) == vector2::MoveResult::Accepted && mirror.MirrorTo({1, 0}) == vector2::CopyResult::Done,
+              "reflect already mirrored text");
+        const auto* restored = vector2::As<vector2::Text>(mirror.GetDocument().layers[0].elements.back());
+        Check(restored && !restored->mirrored && restored->angle == 0 && restored->position.y == 20,
+              "two reflections restore text orientation and position");
+    }
+
+    {
+        vector2::Document document;
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
         document.layers[0].elements.push_back(vector2::Element{vector2::Circle{{30, 30}, 5}});
         vector2::Group nested;

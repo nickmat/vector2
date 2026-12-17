@@ -65,7 +65,7 @@ wxImage RenderGrid(vector2::GridMode mode, double offsetX = 3, double offsetY = 
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
-wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vector2::Point>& candidate = {}, bool groupMode = false) {
+wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vector2::Point>& candidate = {}, bool groupMode = false, bool mirrorMode = false) {
     wxBitmap bitmap(160, 160);
     wxMemoryDC dc(bitmap);
     dc.SetBackground(*wxWHITE_BRUSH);
@@ -73,7 +73,7 @@ wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vecto
     {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
         if (gc) {
-            vector2::DrawDocumentElements(*gc, state, !groupMode, groupMode, candidate, 10, 10, 4);
+            vector2::DrawDocumentElements(*gc, state, !groupMode && !mirrorMode, groupMode || mirrorMode, candidate, 10, 10, 4, false, mirrorMode);
             vector2::DrawSelectionBox(*gc, state, candidate, 10, 10, 4);
         } else Check(false, "create move graphics context");
     }
@@ -265,6 +265,17 @@ int main(int argc, char** argv) {
         Check(preview.GetRed(10, 30) == 255 && preview.GetGreen(10, 30) == 255 && preview.GetBlue(10, 30) == 255,
               "move preview does not draw a from-to guide line");
     }
+    vector2::DrawingState mirrorRender;
+    mirrorRender.Reset(moveDocument);
+    Check(mirrorRender.SelectTouch({15, 10}, 0.1) && mirrorRender.FinishSelection() &&
+          mirrorRender.MoveClick({0, 20}) == vector2::MoveResult::Accepted, "prepare reflected preview rendering");
+    const wxImage mirrorPreview = RenderMove(mirrorRender, vector2::Point{30, 20}, false, true);
+    bool mirrorInk = false;
+    if (mirrorPreview.IsOk())
+        for (int x = 30; x < 100; ++x)
+            for (int y = 128; y <= 132; ++y)
+                mirrorInk = mirrorInk || mirrorPreview.GetBlue(x, y) > mirrorPreview.GetRed(x, y);
+    Check(mirrorInk, "mirror preview draws reflected geometry in blue");
     vector2::Document polygonDocument;
     polygonDocument.drawingScale = 4;
     polygonDocument.layers[0].elements.push_back(vector2::Element{vector2::Polygon{{{5, 5}, {25, 5}, {25, 25}}}});
@@ -657,6 +668,54 @@ int main(int argc, char** argv) {
                 canvas->GetEventHandler()->ProcessEvent(escape);
                 Check(frame->IsRotateMode() && frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
                       "escape cancels rotation after centre");
+            }
+            const int mirrorId = frame->GetMenuBar()->FindMenuItem("Edit", "Mirror");
+            wxToolBar* mirrorPalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(mirrorId)) mirrorPalette = toolbar;
+            }
+            Check(mirrorId != wxNOT_FOUND && mirrorPalette, "mirror exists in menu and palette");
+            if (mirrorPalette && mirrorId != wxNOT_FOUND) {
+                wxCommandEvent tool(wxEVT_TOOL, mirrorId);
+                tool.SetEventObject(mirrorPalette);
+                mirrorPalette->GetEventHandler()->ProcessEvent(tool);
+                Check(frame->IsMirrorMode() && mirrorPalette->GetToolState(mirrorId), "mirror palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From, "mirror selection waits for line");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::To, "mirror waits for second line point");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::To && !frame->State().IsModified(),
+                      "mirror rejects coincident line points");
+                Mouse(canvas, wxEVT_MOTION, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 280);
+                const auto& elements = frame->State().GetDocument().layers[0].elements;
+                const auto* original = vector2::As<vector2::Line>(elements[0]);
+                const auto* reflected = elements.size() > 1 ? vector2::As<vector2::Line>(elements[1]) : nullptr;
+                Check(reflected && original && reflected->end.x < reflected->start.x && original->end.x > original->start.x &&
+                      frame->State().IsModified(), "mirror creates reflected copy and leaves original");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(Lines(frame) == 1 && !frame->State().IsModified(), "undo mirror copy");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(Lines(frame) == 2, "redo mirror copy");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                wxCommandEvent menu(wxEVT_MENU, mirrorId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(menu);
+                Check(frame->IsMirrorMode() && mirrorPalette->GetToolState(mirrorId), "mirror menu updates palette");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().SelectedPoints().empty() && !frame->State().IsModified(), "escape cancels mirror after first point");
             }
             const int copyId = frame->GetMenuBar()->FindMenuItem("Edit", "Copy");
             wxToolBar* copyPalette = nullptr;

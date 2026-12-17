@@ -151,29 +151,16 @@ public:
         if (GetMoveStage() != MoveStage::To || selected_.empty()) return CopyResult::NotReady;
         const Point delta{point.x - moveFrom_->x, point.y - moveFrom_->y};
         if (!FinitePoint(point) || !FinitePoint(delta)) return CopyResult::InvalidGeometry;
-        Edit edit{Edit::Kind::ReplaceElements};
-        edit.beforeLayers.reserve(document_.layers.size());
-        edit.afterLayers.resize(document_.layers.size());
-        std::size_t pointIndex = 0;
-        bool hidden = false;
-        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
-            const auto& elements = document_.layers[layer].elements;
-            edit.beforeLayers.push_back(elements);
-            edit.afterLayers[layer] = elements;
-            for (const auto& element : elements) {
-                if (!ElementSelected(element, pointIndex)) continue;
-                Element copy = element;
-                ForEachPoint(copy, [&](Point& p) { p.x += delta.x; p.y += delta.y; });
-                if (!ValidElement(copy)) return CopyResult::InvalidGeometry;
-                edit.afterLayers[layer].push_back(std::move(copy));
-                edit.affectedLayers.push_back(layer);
-                hidden = hidden || !document_.layers[layer].visible;
-            }
-        }
-        if (edit.affectedLayers.empty()) return CopyResult::NotReady;
-        lastPoint_ = point;
-        Push(std::move(edit));
-        return hidden ? CopyResult::HiddenLayer : CopyResult::Done;
+        return CopySelection(point, [&](Element& copy) {
+            ForEachPoint(copy, [&](Point& p) { p.x += delta.x; p.y += delta.y; });
+        });
+    }
+
+    CopyResult MirrorTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || selected_.empty()) return CopyResult::NotReady;
+        double a, b;
+        if (!MirrorMatrix(*moveFrom_, point, a, b)) return CopyResult::InvalidGeometry;
+        return CopySelection(point, [&](Element& copy) { MirrorElement(copy, *moveFrom_, a, b); });
     }
 
     RotateResult RotateTo(Point point) {
@@ -306,6 +293,23 @@ public:
         if (edit.affectedLayers.empty()) return DeleteResult::EmptySelection;
         Push(std::move(edit));
         return hidden ? DeleteResult::HiddenLayer : DeleteResult::Done;
+    }
+
+    std::vector<Element> MirroredPreview(Point point) const {
+        std::vector<Element> result;
+        double a, b;
+        if (!moveFrom_ || !MirrorMatrix(*moveFrom_, point, a, b)) return result;
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const bool selected = ElementSelected(element, index);
+                if (!selected || !layer.visible) continue;
+                Element copy = element;
+                MirrorElement(copy, *moveFrom_, a, b);
+                if (ValidElement(copy)) result.push_back(std::move(copy));
+            }
+        }
+        return result;
     }
 
     std::vector<Element> RotatedPreview(Point point) const {
@@ -613,6 +617,66 @@ private:
         std::vector<std::vector<Element>> afterLayers;
         std::vector<std::size_t> affectedLayers;
     };
+
+    template <class Transform>
+    CopyResult CopySelection(Point point, Transform transform) {
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t index = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& elements = document_.layers[layer].elements;
+            edit.beforeLayers.push_back(elements);
+            edit.afterLayers[layer] = elements;
+            for (const auto& element : elements) {
+                if (!ElementSelected(element, index)) continue;
+                Element copy = element;
+                transform(copy);
+                if (!ValidElement(copy)) return CopyResult::InvalidGeometry;
+                edit.afterLayers[layer].push_back(std::move(copy));
+                edit.affectedLayers.push_back(layer);
+                hidden = hidden || !document_.layers[layer].visible;
+            }
+        }
+        if (edit.affectedLayers.empty()) return CopyResult::NotReady;
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? CopyResult::HiddenLayer : CopyResult::Done;
+    }
+
+    static bool MirrorMatrix(Point first, Point second, double& a, double& b) {
+        if (!FinitePoint(first) || !FinitePoint(second)) return false;
+        const double dx = second.x - first.x, dy = second.y - first.y;
+        const double length = std::hypot(dx, dy);
+        if (!std::isfinite(length) || length < 1e-9) return false;
+        const double x = dx / length, y = dy / length;
+        a = x * x - y * y;
+        b = 2 * x * y;
+        return true;
+    }
+
+    static void MirrorElement(Element& element, Point origin, double a, double b) {
+        if (auto* group = std::get_if<Group>(&element.shape)) {
+            for (auto& child : group->children) MirrorElement(child, origin, a, b);
+            return;
+        }
+        if (auto* arc = std::get_if<CentreArc>(&element.shape)) {
+            const auto geometry = Geometry(*arc);
+            if (geometry) {
+                arc->end = ArcPoint(*geometry, geometry->start + geometry->sweep);
+                std::swap(arc->start, arc->end);
+            }
+        }
+        ForEachPoint(element, [&](Point& p) {
+            const double x = p.x - origin.x, y = p.y - origin.y;
+            p = {origin.x + a * x + b * y, origin.y + b * x - a * y};
+        });
+        if (auto* text = std::get_if<Text>(&element.shape)) {
+            text->angle = PositiveAngle(std::atan2(b, a) - text->angle);
+            text->mirrored = !text->mirrored;
+        }
+    }
 
     static void RotateElement(Element& element, Point centre, double c, double s, double angle) {
         if (auto* group = std::get_if<Group>(&element.shape)) {
