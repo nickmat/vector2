@@ -29,6 +29,7 @@ std::size_t CountOf(const Document& document) {
     return count;
 }
 
+bool ValidElement(const Element& element);
 bool SaveSvg(const Document& document, const wxString& path, wxString& error);
 bool LoadSvg(const wxString& path, Document& out, wxString& error);
 

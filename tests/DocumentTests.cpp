@@ -405,6 +405,162 @@ int main() {
 
     {
         vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{10, 0}, {20, 0}}});
+        vector2::Group group;
+        group.children.push_back(vector2::Element{vector2::CentreArc{{0, 20}, {10, 20}, {0, 30}}});
+        group.children.push_back(vector2::Element{vector2::Circle{{20, 20}, 3}});
+        group.children.push_back(vector2::Element{vector2::Text{{30, 20}, "hello", "Test Font", 5, 10, 6, 1, false, false}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{group}}});
+        vector2::DrawingState rotate;
+        rotate.Reset(document);
+        Check(rotate.RotateTo({1, 0}) == vector2::RotateResult::NotReady, "rotation requires a selection and centre");
+        Check(rotate.SelectTouch({15, 0}, 0.1) && rotate.SelectTouch({10, 20}, 0.1) && rotate.FinishSelection() &&
+              rotate.MoveClick({0, 0}) == vector2::MoveResult::Accepted, "prepare multi-layer rotation");
+        Check(rotate.RotateTo({0, 0}) == vector2::RotateResult::InvalidGeometry &&
+              rotate.GetMoveStage() == vector2::MoveStage::To && !rotate.IsModified(), "zero-length guide is rejected");
+        const auto rotationPreview = rotate.RotatedPreview({0, 10});
+        const auto* previewLine = rotationPreview.empty() ? nullptr : vector2::As<vector2::Line>(rotationPreview[0]);
+        Check(rotationPreview.size() == 2 && previewLine && std::abs(previewLine->start.y - 10) < 1e-10,
+              "rotation preview uses the same angle and centre as the edit");
+        rotate.SetLayerVisible(1, false);
+        Check(rotate.RotateTo({0, 10}) == vector2::RotateResult::HiddenLayer && rotate.IsModified(),
+              "rotation applies across selected layers and reports hidden layer");
+        const auto* line = vector2::As<vector2::Line>(rotate.GetDocument().layers[0].elements[0]);
+        const auto* turned = vector2::As<vector2::Group>(rotate.GetDocument().layers[1].elements[0]);
+        const auto* arc = turned ? vector2::As<vector2::CentreArc>(turned->children[0]) : nullptr;
+        const auto* circle = turned ? vector2::As<vector2::Circle>(turned->children[1]) : nullptr;
+        const auto* text = turned ? vector2::As<vector2::Text>(turned->children[2]) : nullptr;
+        Check(line && std::abs(line->start.x) < 1e-10 && std::abs(line->start.y - 10) < 1e-10 &&
+              arc && std::abs(arc->centre.x + 20) < 1e-10 && vector2::Geometry(*arc) &&
+              circle && circle->radius == 3 && text && std::abs(text->angle - vector2::ArcPi / 2) < 1e-10 &&
+              std::abs(text->position.x + 20) < 1e-10 && std::abs(text->position.y - 30) < 1e-10,
+              "south guide rotates clockwise 90 degrees including arcs, circles, and text");
+        if (text) {
+            vector2::Element e{*text};
+            Check(vector2::HitTest(e, {-20, 35}, 0) && !vector2::HitTest(e, {-20, 45}, 0) &&
+                  vector2::ElementInBox(e, -20.5, 34, -19.5, 35, true) &&
+                  !vector2::ElementInBox(e, -20.5, 34, -19.5, 35, false) &&
+                  vector2::ElementInBox(e, -22, 29, -14, 41, false),
+                  "rotated text selection follows its oriented bounds");
+        }
+        wxString path = wxFileName::CreateTempFileName("vector2-rotate");
+        Check(!path.empty(), "create rotated SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(rotate.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "rotated text SVG round-trip");
+            const auto* loadedGroup = loaded.layers.size() > 1 && !loaded.layers[1].elements.empty()
+                ? vector2::As<vector2::Group>(loaded.layers[1].elements[0]) : nullptr;
+            const auto* loadedText = loadedGroup && loadedGroup->children.size() > 2
+                ? vector2::As<vector2::Text>(loadedGroup->children[2]) : nullptr;
+            Check(loadedText && std::abs(loadedText->angle - vector2::ArcPi / 2) < 1e-10,
+                  "SVG preserves rotated text angle");
+            wxString svg;
+            wxFile saved(path);
+            Check(saved.IsOpened() && saved.ReadAll(&svg) && svg.Contains("transform=\"rotate("), "SVG exposes text rotation");
+            saved.Close();
+            Check(svg.Replace("rotate(90 ", "rotate(91 ") == 1, "alter rotated SVG transform");
+            wxFile changed(path, wxFile::write);
+            Check(changed.IsOpened() && changed.Write(svg), "write inconsistent rotated SVG");
+            changed.Close();
+            Check(!vector2::LoadSvg(path, loaded, error) && !error.empty(), "reject inconsistent text rotation");
+            Check(wxRemoveFile(path), "remove rotated SVG fixture");
+        }
+        Check(rotate.Undo() && !rotate.IsModified() && rotate.Redo(), "rotation undo and redo report hidden layer");
+        rotate.SetLayerVisible(1, true);
+        Check(rotate.SelectTouch({-20, 35}, 0.1) && rotate.FinishSelection() &&
+              rotate.MoveClick({0, 0}) == vector2::MoveResult::Accepted &&
+              rotate.CopyTo({5, 0}) == vector2::CopyResult::Done, "copy a group containing rotated text");
+        const auto* copiedGroup = vector2::As<vector2::Group>(rotate.GetDocument().layers[1].elements[1]);
+        const auto* copiedText = copiedGroup ? vector2::As<vector2::Text>(copiedGroup->children[2]) : nullptr;
+        Check(copiedText && std::abs(copiedText->angle - vector2::ArcPi / 2) < 1e-10 &&
+              std::abs(copiedText->position.x + 15) < 1e-10, "copy preserves text orientation");
+        rotate.Undo();
+        rotate.Undo();
+        rotate.SetLayerVisible(1, true);
+        Check(rotate.SelectTouch({15, 0}, 0.1) && rotate.FinishSelection() &&
+              rotate.MoveClick({0, 0}) == vector2::MoveResult::Accepted &&
+              rotate.RotateTo({10, 0}) == vector2::RotateResult::NoChange && !rotate.IsModified(),
+              "east is zero rotation and creates no edit");
+        Check(rotate.SelectTouch({15, 0}, 0.1) && rotate.FinishSelection() &&
+              rotate.MoveClick({0, 0}) == vector2::MoveResult::Accepted &&
+              rotate.RotateTo({0, -10}) == vector2::RotateResult::Done, "north guide rotates counterclockwise");
+        line = vector2::As<vector2::Line>(rotate.GetDocument().layers[0].elements[0]);
+        Check(line && std::abs(line->start.y + 10) < 1e-10, "north guide rotates line upward");
+        rotate.Undo();
+        Check(rotate.SelectTouch({15, 0}, 0.1) && rotate.FinishSelection() &&
+              rotate.MoveClick({0, 0}) == vector2::MoveResult::Accepted, "start rotation before cancel");
+        rotate.Cancel();
+        Check(!rotate.IsModified() && rotate.GetMoveStage() == vector2::MoveStage::BoxFirst, "cancel rotation without edit");
+    }
+
+    {
+        vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
+        document.layers[0].elements.push_back(vector2::Element{vector2::Circle{{30, 30}, 5}});
+        vector2::Group nested;
+        nested.children.push_back(vector2::Element{vector2::CentreArc{{0, 20}, {10, 20}, {0, 30}}});
+        nested.children.push_back(vector2::Element{vector2::Text{{20, 20}, "Text", "Test Font", 5, 10, 6, 1, true, false}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{std::move(nested)}}});
+        vector2::DrawingState copy;
+        copy.Reset(document);
+        Check(copy.CopyTo({0, 0}) == vector2::CopyResult::NotReady && !copy.IsModified(), "copy requires selection and from point");
+        Check(copy.SelectTouch({5, 0}, 0.1) && copy.SelectTouch({10, 20}, 0.1) && copy.FinishSelection(),
+              "select line and group across layers for copy");
+        Check(copy.MoveClick({0, 0}) == vector2::MoveResult::Accepted, "choose copy from point");
+        const auto preview = copy.MovedPreview({4, 6});
+        Check(preview.size() == 2 && vector2::As<vector2::Line>(preview[0])->start.x == 4,
+              "copy preview translates selected elements");
+        copy.SetLayerVisible(1, false);
+        Check(copy.CopyTo({4, 6}) == vector2::CopyResult::HiddenLayer && copy.IsModified() &&
+              copy.GetDocument().layers[0].elements.size() == 3 && copy.GetDocument().layers[1].elements.size() == 2,
+              "copy preserves layers and includes objects hidden after selection");
+        const auto* original = vector2::As<vector2::Line>(copy.GetDocument().layers[0].elements[0]);
+        const auto* duplicate = vector2::As<vector2::Line>(copy.GetDocument().layers[0].elements[2]);
+        const auto* group = vector2::As<vector2::Group>(copy.GetDocument().layers[1].elements[1]);
+        const auto* arc = group ? vector2::As<vector2::CentreArc>(group->children[0]) : nullptr;
+        const auto* text = group ? vector2::As<vector2::Text>(group->children[1]) : nullptr;
+        Check(original && original->start.x == 0 && duplicate && duplicate->start.x == 4 && duplicate->start.y == 6 &&
+              arc && arc->centre.x == 4 && arc->centre.y == 26 && text && text->position.x == 24 &&
+              text->position.y == 26 && text->content == "Text" && text->bold,
+              "copy leaves originals and translates group children while preserving metadata");
+        Check(copy.Undo() && !copy.IsModified() && copy.GetDocument().layers[0].elements.size() == 2 &&
+              copy.GetDocument().layers[1].elements.size() == 1, "one undo removes copies and reports hidden layer");
+        Check(copy.Redo() && copy.GetDocument().layers[1].elements.size() == 2, "redo restores multi-layer copies");
+        wxString path = wxFileName::CreateTempFileName("vector2-copy");
+        Check(!path.empty(), "create copy SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(copy.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error) &&
+                  loaded.layers[0].elements.size() == 3 && loaded.layers[1].elements.size() == 2 &&
+                  vector2::As<vector2::Group>(loaded.layers[1].elements[1]), "copies survive SVG round-trip");
+            Check(wxRemoveFile(path), "remove copy SVG fixture");
+        }
+        copy.Undo();
+        copy.SetLayerVisible(1, true);
+        Check(copy.SelectTouch({5, 0}, 0.1) && copy.FinishSelection() &&
+              copy.MoveClick({0, 0}) == vector2::MoveResult::Accepted &&
+              copy.CopyTo({0, 0}) == vector2::CopyResult::Done && !copy.CanRedo(), "zero-distance copy creates a new undoable duplicate");
+        Check(copy.SelectTouch({5, 0}, 0.1) && copy.SelectedPoints().size() == 4,
+              "touch selection picks both coincident copies");
+        copy.Cancel();
+        copy.MoveClick({-1, -1}); copy.MoveClick({11, 1});
+        Check(copy.SelectedPoints().size() == 4, "box selection also picks coincident copies");
+        copy.Cancel();
+        copy.Undo();
+        Check(copy.GetDocument().layers[0].elements.size() == 2 && !copy.IsModified(), "undo removes in-place duplicate");
+        Check(copy.SelectTouch({5, 0}, 0.1) && copy.FinishSelection() && copy.MoveClick({0, 0}) == vector2::MoveResult::Accepted,
+              "prepare invalid copy");
+        Check(copy.CopyTo({std::numeric_limits<double>::infinity(), 0}) == vector2::CopyResult::InvalidGeometry &&
+              copy.GetMoveStage() == vector2::MoveStage::To && !copy.IsModified(), "invalid destination retains pending copy");
+        copy.Cancel();
+        Check(copy.GetMoveStage() == vector2::MoveStage::BoxFirst && !copy.IsModified(), "cancel copy without editing");
+    }
+
+    {
+        vector2::Document document;
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 10}, {10, 10}}});
         document.layers[0].elements.push_back(vector2::Element{vector2::Circle{{30, 30}, 5}});

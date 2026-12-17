@@ -80,6 +80,19 @@ wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vecto
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
+wxImage RenderRotationGuide() {
+    wxBitmap bitmap(100, 100);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(*wxWHITE_BRUSH);
+    dc.Clear();
+    {
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc) vector2::DrawRotationGuide(*gc, {5, 10}, {20, 10}, 10, 10, 4);
+        else Check(false, "create rotation guide graphics context");
+    }
+    dc.SelectObject(wxNullBitmap);
+    return bitmap.ConvertToImage();
+}
 wxImage RenderPolygonPreview(bool closed) {
     wxBitmap bitmap(160, 160);
     wxMemoryDC dc(bitmap);
@@ -199,6 +212,13 @@ int main(int argc, char** argv) {
     vector2::DrawingState moveState;
     moveState.Reset(moveDocument);
     const wxImage unselected = RenderMove(moveState);
+    const wxImage rotationGuide = RenderRotationGuide();
+    bool guideInk = false;
+    if (rotationGuide.IsOk())
+        for (int x = 30; x <= 90; ++x)
+            for (int y = 49; y <= 51; ++y)
+                guideInk = guideInk || rotationGuide.GetBlue(x, y) > rotationGuide.GetRed(x, y);
+    Check(guideInk && rotationGuide.GetRed(30, 30) == 255, "rotation guide draws between centre and candidate");
     moveState.MoveClick({0, 5});
     const wxImage selecting = RenderMove(moveState, vector2::Point{30, 15});
     moveState.MoveClick({30, 15});
@@ -231,6 +251,10 @@ int main(int argc, char** argv) {
           touchSelected.GetRed(50, 30) == 255, "touch selection renders thin grey geometry without a box");
     moveState.MoveClick({0, 0});
     const wxImage preview = RenderMove(moveState, vector2::Point{0, 10});
+    const auto rotatedPreview = moveState.RotatedPreview({0, 10});
+    const auto* previewRotatedLine = rotatedPreview.empty() ? nullptr : vector2::As<vector2::Line>(rotatedPreview[0]);
+    Check(previewRotatedLine && std::abs(previewRotatedLine->start.x + 10) < 1e-8 &&
+          std::abs(previewRotatedLine->start.y - 5) < 1e-8, "rotation preview transforms selected line");
     Check(preview.IsOk(), "render move preview");
     if (preview.IsOk()) {
         bool blue = false;
@@ -557,6 +581,105 @@ int main(int argc, char** argv) {
             const int moveId = frame->GetMenuBar()->FindMenuItem("Edit", "Move");
             Check(moveId != wxNOT_FOUND, "find move command");
             wxCommandEvent move(wxEVT_MENU, moveId);
+            const int rotateId = frame->GetMenuBar()->FindMenuItem("Edit", "Rotate");
+            wxToolBar* rotatePalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(rotateId)) rotatePalette = toolbar;
+            }
+            Check(rotateId != wxNOT_FOUND && rotatePalette, "rotate exists in menu and palette");
+            if (rotatePalette && rotateId != wxNOT_FOUND) {
+                wxCommandEvent tool(wxEVT_TOOL, rotateId);
+                tool.SetEventObject(rotatePalette);
+                rotatePalette->GetEventHandler()->ProcessEvent(tool);
+                Check(frame->IsRotateMode() && rotatePalette->GetToolState(rotateId), "rotate palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From && !frame->State().IsModified(),
+                      "rotate selection waits for centre");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::To && frame->State().MoveFrom(),
+                      "rotation centre starts angle guide");
+                Mouse(canvas, wxEVT_MOTION, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 280);
+                const auto* turned = vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[0]);
+                Check(turned && std::abs(turned->end.x - turned->start.x) < 1e-8 &&
+                      turned->end.y > turned->start.y && frame->State().IsModified(), "angle click rotates line clockwise");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(!frame->State().IsModified(), "undo rotation");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(frame->State().IsModified(), "redo rotation");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                wxCommandEvent menu(wxEVT_MENU, rotateId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(menu);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->IsRotateMode() && frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
+                      "escape cancels rotation after centre");
+            }
+            const int copyId = frame->GetMenuBar()->FindMenuItem("Edit", "Copy");
+            wxToolBar* copyPalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(copyId)) copyPalette = toolbar;
+            }
+            Check(copyId != wxNOT_FOUND && copyPalette, "copy is available in menu and palette");
+            if (copyPalette && copyId != wxNOT_FOUND) {
+                wxCommandEvent copyTool(wxEVT_TOOL, copyId);
+                copyTool.SetEventObject(copyPalette);
+                copyPalette->GetEventHandler()->ProcessEvent(copyTool);
+                Check(frame->IsCopyMode() && copyPalette->GetToolState(copyId), "copy palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From && !frame->State().IsModified(),
+                      "copy touch selection finishes without editing");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::To, "copy waits for destination");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 510, 310);
+                Mouse(canvas, wxEVT_LEFT_UP, 510, 310);
+                Check(Lines(frame) == 2 && frame->State().IsModified() && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst,
+                      "copy creates a second line");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(Lines(frame) == 1 && !frame->State().IsModified(), "undo removes copy only");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(Lines(frame) == 2, "redo restores copy");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(Lines(frame) == 2 && frame->State().GetMoveStage() == vector2::MoveStage::BoxFirst,
+                      "double-clicking the same from and to point creates an in-place copy");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().SelectedPoints().empty() && Lines(frame) == 1, "escape cancels copy selection");
+                wxCommandEvent copyMenu(wxEVT_MENU, copyId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(copyMenu);
+                Check(frame->IsCopyMode() && copyPalette->GetToolState(copyId), "copy menu updates palette");
+            }
             frame->GetEventHandler()->ProcessEvent(move);
             Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
             Check(canvas->HasCapture() && frame->State().GetMoveStage() == vector2::MoveStage::BoxSecond,
@@ -1184,7 +1307,11 @@ int main(int argc, char** argv) {
         Check(textAnchor && frame->State().PendingText() && frame->State().PendingText()->position.y == textAnchor->y &&
               vector2::TextTop(*frame->State().PendingText()) < textAnchor->y, "empty text caret starts above the chosen baseline");
         const int textDeleteId = frame->GetMenuBar()->FindMenuItem("Edit", "Delete");
-        Check(!frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
+        const int textCopyId = frame->GetMenuBar()->FindMenuItem("Edit", "Copy");
+        const int textRotateId = frame->GetMenuBar()->FindMenuItem("Edit", "Rotate");
+        Check(!frame->GetMenuBar()->FindItem(textRotateId)->GetItemLabel().Contains("\t") &&
+              !frame->GetMenuBar()->FindItem(textCopyId)->GetItemLabel().Contains("\t") &&
+              !frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
               !frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
               !frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
               !frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),
@@ -1212,7 +1339,9 @@ int main(int argc, char** argv) {
         Check(text && text->content == "Ac" && text->size > 0 && !frame->State().PendingText(), "enter commits edited text");
         Check(text && textAnchor && text->position.x == textAnchor->x && text->position.y == textAnchor->y,
               "committed text retains the chosen baseline");
-        Check(frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
+        Check(frame->GetMenuBar()->FindItem(textRotateId)->GetItemLabel().Contains("\t") &&
+              frame->GetMenuBar()->FindItem(textCopyId)->GetItemLabel().Contains("\t") &&
+              frame->GetMenuBar()->FindItem(textDeleteId)->GetItemLabel().Contains("\t") &&
               frame->GetMenuBar()->FindItem(lineId)->GetItemLabel().Contains("\t") &&
               frame->GetMenuBar()->FindItem(boxId)->GetItemLabel().Contains("\t") &&
               frame->GetMenuBar()->FindItem(quadrantId)->GetItemLabel().Contains("\t"),

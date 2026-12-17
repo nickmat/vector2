@@ -12,13 +12,14 @@ class wxCheckListBox;
 
 namespace vector2 {
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
+void DrawRotationGuide(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawQuadrantPreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawThreePointArc(wxGraphicsContext& gc, const ThreePointArc& arc, double offsetX, double offsetY, double scale);
 void DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point>& points, const std::optional<Point>& candidate,
                          bool closed, double offsetX, double offsetY, double scale);
 void DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
-                          const std::optional<Point>& candidate, double offsetX, double offsetY, double scale);
+                          const std::optional<Point>& candidate, double offsetX, double offsetY, double scale, bool rotateMode = false);
 void DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
                       double offsetX, double offsetY, double scale);
 }
@@ -51,14 +52,16 @@ public:
     bool IsTextMode() const { return mode_ == Mode::Text; }
     const wxFont& TextFont() const { return textFont_; }
     bool IsMoveMode() const { return mode_ == Mode::Move; }
+    bool IsCopyMode() const { return mode_ == Mode::Copy; }
+    bool IsRotateMode() const { return mode_ == Mode::Rotate; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
     bool IsDeleteMode() const { return mode_ == Mode::Delete; }
-    bool IsSelectionMode() const { return IsMoveMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
+    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup, Delete };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Group, Ungroup, Delete };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

@@ -44,18 +44,27 @@ struct Text {
     double descent = 0;
     bool bold = false;
     bool italic = false;
+    double angle = 0;
 };
 
 inline double TextTop(const Text& text) { return text.position.y - (text.height - text.descent); }
 inline double TextBottom(const Text& text) { return text.position.y + text.descent; }
 
+inline Point TextPoint(const Text& text, double x, double y) {
+    const double c = std::cos(text.angle), s = std::sin(text.angle);
+    return {text.position.x + x * c - y * s, text.position.y + x * s + y * c};
+}
+
 inline bool ValidText(const Text& text) {
     if (!FinitePoint(text.position) || text.content.empty() || text.family.empty() ||
         !std::isfinite(text.size) || text.size <= 0 || !std::isfinite(text.width) || text.width <= 0 ||
         !std::isfinite(text.height) || text.height <= 0 || !std::isfinite(text.descent) ||
-        text.descent < 0 || text.descent > text.height ||
+        text.descent < 0 || text.descent > text.height || !std::isfinite(text.angle) ||
         !std::isfinite(text.position.x + text.width) || !std::isfinite(TextTop(text)) ||
         !std::isfinite(TextBottom(text))) return false;
+    for (double x : {0.0, text.width})
+        for (double y : {text.descent - text.height, text.descent})
+            if (!FinitePoint(TextPoint(text, x, y))) return false;
     const auto validString = [](const wxString& value) {
         const std::wstring chars = value.ToStdWstring();
         for (std::size_t i = 0; i < chars.size(); ++i) {
@@ -166,9 +175,13 @@ inline bool HitTest(const Element& element, Point point, double tolerance) {
     }
     if (const auto* circle = As<Circle>(element))
         return std::abs(std::hypot(point.x - circle->centre.x, point.y - circle->centre.y) - circle->radius) <= tolerance;
-    if (const auto* text = As<Text>(element))
-        return point.x >= text->position.x - tolerance && point.x <= text->position.x + text->width + tolerance &&
-               point.y >= TextTop(*text) - tolerance && point.y <= TextBottom(*text) + tolerance;
+    if (const auto* text = As<Text>(element)) {
+        const double dx = point.x - text->position.x, dy = point.y - text->position.y;
+        const double c = std::cos(text->angle), s = std::sin(text->angle);
+        const double x = dx * c + dy * s, y = -dx * s + dy * c;
+        return x >= -tolerance && x <= text->width + tolerance &&
+               y >= text->descent - text->height - tolerance && y <= text->descent + tolerance;
+    }
     if (const auto* arc = As<CentreArc>(element)) {
         const auto geometry = Geometry(*arc);
         return geometry && ArcHit(*geometry, point, tolerance);
@@ -190,8 +203,9 @@ void ForEachExtentPoint(const Element& element, F&& visit) {
         visit(Point{circle->centre.x - circle->radius, circle->centre.y - circle->radius});
         visit(Point{circle->centre.x + circle->radius, circle->centre.y + circle->radius});
     } else if (const auto* text = As<Text>(element)) {
-        visit(Point{text->position.x, TextTop(*text)});
-        visit(Point{text->position.x + text->width, TextBottom(*text)});
+        for (double x : {0.0, text->width})
+            for (double y : {text->descent - text->height, text->descent})
+                visit(TextPoint(*text, x, y));
     } else if (const auto* arc = As<CentreArc>(element)) {
         if (const auto geometry = Geometry(*arc)) ArcExtentPoints(*geometry, visit);
     } else if (const auto* arc = As<ThreePointArc>(element)) {
@@ -206,9 +220,14 @@ void ForEachExtentPoint(const Element& element, F&& visit) {
 
 inline bool ElementInBox(const Element& element, double minX, double minY, double maxX, double maxY, bool crossing) {
     if (const auto* text = As<Text>(element)) {
-        const double right = text->position.x + text->width, top = TextTop(*text), bottom = TextBottom(*text);
-        return crossing ? text->position.x <= maxX && right >= minX && top <= maxY && bottom >= minY
-                        : text->position.x >= minX && right <= maxX && top >= minY && bottom <= maxY;
+        const double top = text->descent - text->height, bottom = text->descent;
+        const Point corners[] = {TextPoint(*text, 0, top), TextPoint(*text, text->width, top),
+                                 TextPoint(*text, text->width, bottom), TextPoint(*text, 0, bottom)};
+        const auto inside = [&](Point p) { return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY; };
+        if (!crossing) return std::all_of(std::begin(corners), std::end(corners), inside);
+        for (int i = 0; i < 4; ++i)
+            if (inside(corners[i]) || SegmentInBox(corners[i], corners[(i + 1) % 4], minX, minY, maxX, maxY)) return true;
+        return HitTest(element, {minX, minY}, 0);
     }
     if (const auto* circle = As<Circle>(element)) {
         const auto& c = circle->centre;

@@ -35,6 +35,8 @@ enum {
     ID_Text,
     ID_TextFont,
     ID_Move,
+    ID_Copy,
+    ID_Rotate,
     ID_Group,
     ID_Ungroup,
     ID_Delete,
@@ -56,7 +58,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Group, Ungroup, Delete };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Group, Ungroup, Delete };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -92,6 +94,24 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLine(m, m, hi, m);
             dc.DrawLine(size / 2, m, size / 2, hi);
             dc.DrawLine(m, hi, hi, hi);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Rotate) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawArc(hi, size / 2, size / 2, m, size / 2, size / 2);
+            dc.DrawLine(hi, size / 2, hi - dot, size / 2 - dot);
+            dc.DrawLine(hi, size / 2, hi - dot, size / 2 + dot);
+            dc.DrawLine(size / 2, size / 2, size / 2, m);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Copy) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawRectangle(m, m, hi - m - dot, hi - m - dot);
+            dc.DrawRectangle(m + dot, m + dot, hi - m - dot, hi - m - dot);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -195,6 +215,12 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
 }
 }
 
+void vector2::DrawRotationGuide(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale) {
+    gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
+    gc.StrokeLine(offsetX + centre.x * scale, offsetY + centre.y * scale,
+                  offsetX + candidate.x * scale, offsetY + candidate.y * scale);
+}
+
 void vector2::DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize) {
     auto draw = [&] {
         gc.StrokeLine(x - halfSize, y - halfSize, x + halfSize, y + halfSize);
@@ -284,7 +310,9 @@ bool MeasureText(vector2::Text& text) {
 void DrawTextElement(wxGraphicsContext& gc, const vector2::Text& text, const wxColour& colour,
                      double offsetX, double offsetY, double scale) {
     gc.PushState();
-    gc.Translate(offsetX + text.position.x * scale, offsetY + vector2::TextTop(text) * scale);
+    gc.Translate(offsetX + text.position.x * scale, offsetY + text.position.y * scale);
+    gc.Rotate(text.angle);
+    gc.Translate(0, (text.descent - text.height) * scale);
     gc.Scale(text.size * scale / TextFontPixels, text.size * scale / TextFontPixels);
     gc.SetFont(TextRenderFont(text), colour);
     gc.DrawText(text.content, 0, 0);
@@ -305,7 +333,7 @@ void vector2::DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point
 }
 
 void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
-                                   const std::optional<Point>& candidate, double offsetX, double offsetY, double scale) {
+                                   const std::optional<Point>& candidate, double offsetX, double offsetY, double scale, bool rotateMode) {
     const auto& doc = state.GetDocument();
     const auto x = [=](double value) { return offsetX + value * scale; };
     const auto y = [=](double value) { return offsetY + value * scale; };
@@ -358,6 +386,11 @@ void vector2::DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& st
         gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
         for (const auto& element : state.MovedPreview(delta)) draw(element);
     }
+    if (rotateMode && state.MoveFrom() && candidate) {
+        textColour = wxColour(40, 100, 210);
+        gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
+        for (const auto& element : state.RotatedPreview(*candidate)) draw(element);
+    }
 }
 
 void vector2::DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
@@ -398,6 +431,8 @@ MainFrame::MainFrame()
     edit->Append(wxID_REDO, "&Redo\tCtrl+Y");
     edit->AppendSeparator();
     edit->AppendCheckItem(ID_Move, "&Move\tM");
+    edit->AppendCheckItem(ID_Copy, "&Copy\tShift+C");
+    edit->AppendCheckItem(ID_Rotate, "&Rotate\tR");
     edit->AppendCheckItem(ID_Group, "&Group\tG");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
     edit->AppendCheckItem(ID_Delete, "&Delete\tD");
@@ -475,6 +510,10 @@ MainFrame::MainFrame()
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
         wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
+    palette_->AddCheckTool(ID_Copy, "Copy", MakeToolIcon(ToolIcon::Copy, iconSize),
+        wxNullBitmap, "Copy (Shift+C): select objects, then pick from and to points");
+    palette_->AddCheckTool(ID_Rotate, "Rotate", MakeToolIcon(ToolIcon::Rotate, iconSize),
+        wxNullBitmap, "Rotate (R): select objects, choose centre and angle");
     palette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
         wxNullBitmap, "Group (G): select objects, then click to create a group");
     palette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
@@ -532,6 +571,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Text); }, ID_Text);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { ChooseTextFont(); }, ID_TextFont);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Move); }, ID_Move);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Copy); }, ID_Copy);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Rotate); }, ID_Rotate);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Delete); }, ID_Delete);
@@ -568,6 +609,8 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::ThreePointArc); }, ID_ThreePointArc);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Text); }, ID_Text);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Move); }, ID_Move);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Copy); }, ID_Copy);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Rotate); }, ID_Rotate);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
@@ -703,6 +746,8 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
     palette_->ToggleTool(ID_Text, mode_ == Mode::Text);
     palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
+    palette_->ToggleTool(ID_Copy, mode_ == Mode::Copy);
+    palette_->ToggleTool(ID_Rotate, mode_ == Mode::Rotate);
     palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
     palette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
@@ -727,7 +772,7 @@ void MainFrame::UpdateInformation() {
         const std::pair<int, const char*> labels[] = {
             {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"},
             {ID_Box, "&Box\tB"}, {ID_Circle, "&Circle\tC"}, {ID_Quadrant, "&Quadrant\tQ"},
-            {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Group, "&Group\tG"},
+            {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Copy, "&Copy\tShift+C"}, {ID_Rotate, "&Rotate\tR"}, {ID_Group, "&Group\tG"},
             {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
             wxString label(entry.second);
@@ -750,6 +795,20 @@ void MainFrame::UpdateInformation() {
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Ungroup: click to release the selected groups. Esc cancels."
                 : "Ungroup: click groups; double-click an object or empty space to finish, or use a box. Esc cancels.")
+        : IsRotateMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Rotate: choose the rotation point. Esc cancels."
+                : state_.GetMoveStage() == vector2::MoveStage::To
+                    ? "Rotate: choose the angle; east is zero. Esc cancels."
+                    : "Rotate: select objects; double-click to finish, or use a box. Esc cancels.")
+        : IsCopyMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
+                ? "Copy: click objects; double-click to finish, or use a box."
+                : state_.GetMoveStage() == vector2::MoveStage::BoxSecond
+                    ? "Copy: choose the second box corner, or double-click to finish selection."
+                    : state_.GetMoveStage() == vector2::MoveStage::From
+                        ? "Copy: choose the 'from' point. Esc cancels."
+                        : "Copy: choose the 'to' point to finish. Esc cancels.")
         : IsMoveMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::BoxFirst
                 ? "Move: click objects; double-click an object or empty space to finish, or use a box."
@@ -1047,9 +1106,11 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     const wxSize size = GetClientSize();
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
-    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode(),
-                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode(), candidate_,
-                                  offsetX_, offsetY_, pixelsPerUnit_);
+    vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode() || frame_->IsCopyMode(),
+                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode(), candidate_,
+                                  offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode());
+    if (frame_->IsRotateMode() && frame_->State().MoveFrom() && candidate_)
+        vector2::DrawRotationGuide(*gc, *frame_->State().MoveFrom(), *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     if (frame_->IsSelectionMode())
         vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     const auto& pending = frame_->State().PendingPolyline();
@@ -1176,6 +1237,34 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             return;
         }
         const auto stage = frame_->State().GetMoveStage();
+        if (frame_->IsRotateMode() && stage == vector2::MoveStage::To) {
+            switch (frame_->State().RotateTo(*candidate_)) {
+            case vector2::RotateResult::Done: break;
+            case vector2::RotateResult::NoChange: frame_->SetNotice("Zero rotation: no objects changed."); break;
+            case vector2::RotateResult::HiddenLayer: frame_->SetNotice("Rotated selection, including objects on a hidden layer."); break;
+            case vector2::RotateResult::InvalidGeometry: frame_->SetNotice("Choose a valid angle point that produces valid geometry."); break;
+            case vector2::RotateResult::NotReady: frame_->SetNotice("Nothing selected to rotate."); break;
+            }
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+            return;
+        }
+        if (frame_->IsCopyMode() && stage == vector2::MoveStage::To) {
+            switch (frame_->State().CopyTo(*candidate_)) {
+            case vector2::CopyResult::Done: break;
+            case vector2::CopyResult::HiddenLayer:
+                frame_->SetNotice("Copied selection, including objects on a hidden layer."); break;
+            case vector2::CopyResult::InvalidGeometry:
+                frame_->SetNotice("Cannot copy to that point: the resulting geometry is invalid."); break;
+            case vector2::CopyResult::NotReady:
+                frame_->SetNotice("Nothing selected to copy."); break;
+            }
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+            return;
+        }
         const bool firstCorner = stage == vector2::MoveStage::BoxFirst;
         // A subsequent double-click must not commit this tentative box corner.
         if (stage == vector2::MoveStage::BoxSecond)

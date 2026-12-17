@@ -303,6 +303,11 @@ void AppendElement(wxXmlNode* parent, const Element& element)
         node->AddAttribute("v2:width", FormatNumber(text->width));
         node->AddAttribute("v2:height", FormatNumber(text->height));
         node->AddAttribute("v2:descent", FormatNumber(text->descent));
+        if (text->angle != 0) {
+            const wxString rotation = FormatNumber(text->angle * 180 / ArcPi);
+            node->AddAttribute("v2:angle", FormatNumber(text->angle));
+            node->AddAttribute("transform", "rotate(" + rotation + " " + FormatNumber(text->position.x) + " " + FormatNumber(text->position.y) + ")");
+        }
         node->AddChild(new wxXmlNode(wxXML_TEXT_NODE, "", text->content));
     } else if (const auto* arc = As<CentreArc>(element)) {
         AppendArc(parent, ArcPath(*Geometry(*arc)), "centre", arc->centre, arc->start, arc->end);
@@ -337,8 +342,10 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             continue;
         }
         if (node->GetName() == "text" &&
-            HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
-                                     "v2:top", "v2:width", "v2:height", "v2:descent"})) {
+            (HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
+                                      "v2:top", "v2:width", "v2:height", "v2:descent"}) ||
+             HasOnlyAttributes(node, {"x", "y", "font-family", "font-size", "font-weight", "font-style", "fill", "stroke", "xml:space",
+                                      "v2:top", "v2:width", "v2:height", "v2:descent", "v2:angle", "transform"}))) {
             Text text;
             double top;
             const wxString weight = node->GetAttribute("font-weight"), style = node->GetAttribute("font-style");
@@ -359,6 +366,12 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             text.content = content->GetContent();
             text.bold = weight == "bold";
             text.italic = style == "italic";
+            if (node->HasAttribute("v2:angle") || node->HasAttribute("transform")) {
+                if (!ParseNumber(node->GetAttribute("v2:angle"), text.angle) || text.angle == 0 ||
+                    node->GetAttribute("transform") != "rotate(" + FormatNumber(text.angle * 180 / ArcPi) + " " +
+                        FormatNumber(text.position.x) + " " + FormatNumber(text.position.y) + ")")
+                    return Fail(error, "Invalid or inconsistent SVG text rotation.");
+            }
             const double expectedBaseline = top + text.height - text.descent;
             const double scale = std::max({1.0, std::abs(top), std::abs(text.position.y), text.height});
             if (!ValidText(text) || !std::isfinite(expectedBaseline) ||
@@ -453,6 +466,8 @@ bool ParseLayers(const wxXmlNode* root, std::vector<Layer>& out, wxString& error
 }
 
 } // namespace
+
+bool ValidElement(const Element& element) { return IsValidElement(element, 0); }
 
 bool SaveSvg(const Document& document, const wxString& path, wxString& error)
 {

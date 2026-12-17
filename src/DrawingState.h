@@ -13,6 +13,8 @@ namespace vector2 {
 
 enum class MoveStage { BoxFirst, BoxSecond, From, To };
 enum class MoveResult { Accepted, Rejected, EmptySelection, Done };
+enum class CopyResult { Done, HiddenLayer, InvalidGeometry, NotReady };
+enum class RotateResult { Done, HiddenLayer, NoChange, InvalidGeometry, NotReady };
 enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
 enum class DeleteResult { Done, HiddenLayer, EmptySelection };
 
@@ -145,6 +147,73 @@ public:
         return MoveResult::Rejected;
     }
 
+    CopyResult CopyTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || selected_.empty()) return CopyResult::NotReady;
+        const Point delta{point.x - moveFrom_->x, point.y - moveFrom_->y};
+        if (!FinitePoint(point) || !FinitePoint(delta)) return CopyResult::InvalidGeometry;
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t pointIndex = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& elements = document_.layers[layer].elements;
+            edit.beforeLayers.push_back(elements);
+            edit.afterLayers[layer] = elements;
+            for (const auto& element : elements) {
+                if (!ElementSelected(element, pointIndex)) continue;
+                Element copy = element;
+                ForEachPoint(copy, [&](Point& p) { p.x += delta.x; p.y += delta.y; });
+                if (!ValidElement(copy)) return CopyResult::InvalidGeometry;
+                edit.afterLayers[layer].push_back(std::move(copy));
+                edit.affectedLayers.push_back(layer);
+                hidden = hidden || !document_.layers[layer].visible;
+            }
+        }
+        if (edit.affectedLayers.empty()) return CopyResult::NotReady;
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? CopyResult::HiddenLayer : CopyResult::Done;
+    }
+
+    RotateResult RotateTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || selected_.empty()) return RotateResult::NotReady;
+        const Point centre = *moveFrom_;
+        const double dx = point.x - centre.x, dy = point.y - centre.y;
+        if (!FinitePoint(point) || !FinitePoint(centre) || !std::isfinite(dx) || !std::isfinite(dy) ||
+            std::hypot(dx, dy) < 1e-9) return RotateResult::InvalidGeometry;
+        const double angle = std::atan2(dy, dx);
+        if (angle == 0) {
+            lastPoint_ = point;
+            Cancel();
+            return RotateResult::NoChange;
+        }
+        const double c = std::cos(angle), s = std::sin(angle);
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t index = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& elements = document_.layers[layer].elements;
+            edit.beforeLayers.push_back(elements);
+            for (const auto& element : elements) {
+                Element rotated = element;
+                if (ElementSelected(element, index)) {
+                    RotateElement(rotated, centre, c, s, angle);
+                    if (!ValidElement(rotated)) return RotateResult::InvalidGeometry;
+                    edit.affectedLayers.push_back(layer);
+                    hidden = hidden || !document_.layers[layer].visible;
+                }
+                edit.afterLayers[layer].push_back(std::move(rotated));
+            }
+        }
+        if (edit.affectedLayers.empty()) return RotateResult::NotReady;
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? RotateResult::HiddenLayer : RotateResult::Done;
+    }
+
     bool ElementSelected(const Element& element, std::size_t& pointIndex) const {
         const auto first = pointIndex;
         ForEachPoint(element, [&](const Point&) { ++pointIndex; });
@@ -237,6 +306,25 @@ public:
         if (edit.affectedLayers.empty()) return DeleteResult::EmptySelection;
         Push(std::move(edit));
         return hidden ? DeleteResult::HiddenLayer : DeleteResult::Done;
+    }
+
+    std::vector<Element> RotatedPreview(Point point) const {
+        std::vector<Element> result;
+        if (!moveFrom_ || !FinitePoint(point)) return result;
+        const double dx = point.x - moveFrom_->x, dy = point.y - moveFrom_->y;
+        if (!std::isfinite(dx) || !std::isfinite(dy) || std::hypot(dx, dy) < 1e-9) return result;
+        const double angle = std::atan2(dy, dx), c = std::cos(angle), s = std::sin(angle);
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const bool selected = ElementSelected(element, index);
+                if (!selected || !layer.visible) continue;
+                Element rotated = element;
+                RotateElement(rotated, *moveFrom_, c, s, angle);
+                if (ValidElement(rotated)) result.push_back(std::move(rotated));
+            }
+        }
+        return result;
     }
 
     // Copies of the visible elements that contain selected points, shown as they would look after the move.
@@ -525,6 +613,18 @@ private:
         std::vector<std::vector<Element>> afterLayers;
         std::vector<std::size_t> affectedLayers;
     };
+
+    static void RotateElement(Element& element, Point centre, double c, double s, double angle) {
+        if (auto* group = std::get_if<Group>(&element.shape)) {
+            for (auto& child : group->children) RotateElement(child, centre, c, s, angle);
+            return;
+        }
+        ForEachPoint(element, [&](Point& p) {
+            const double x = p.x - centre.x, y = p.y - centre.y;
+            p = {centre.x + x * c - y * s, centre.y + x * s + y * c};
+        });
+        if (auto* text = std::get_if<Text>(&element.shape)) text->angle = PositiveAngle(text->angle + angle);
+    }
 
     static int GroupDepth(const Element& element) {
         const auto* group = As<Group>(element);
