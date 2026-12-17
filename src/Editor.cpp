@@ -507,26 +507,30 @@ MainFrame::MainFrame()
         wxNullBitmap, "Arc (3 point): choose beginning, end and middle");
     palette_->AddCheckTool(ID_Text, "Text", MakeToolIcon(ToolIcon::Text, iconSize),
         wxNullBitmap, "Text (T): choose position, type, then press Enter");
-    palette_->AddSeparator();
-    palette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
-        wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
-    palette_->AddCheckTool(ID_Copy, "Copy", MakeToolIcon(ToolIcon::Copy, iconSize),
-        wxNullBitmap, "Copy (Shift+C): select objects, then pick from and to points");
-    palette_->AddCheckTool(ID_Rotate, "Rotate", MakeToolIcon(ToolIcon::Rotate, iconSize),
-        wxNullBitmap, "Rotate (R): select objects, choose centre and angle");
-    palette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
-        wxNullBitmap, "Group (G): select objects, then click to create a group");
-    palette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
-        wxNullBitmap, "Ungroup (Shift+G): select groups, then click to release them");
-    palette_->AddCheckTool(ID_Delete, "Delete", MakeToolIcon(ToolIcon::Delete, iconSize),
-        wxNullBitmap, "Delete (D): select objects, then click to delete them");
     palette_->Realize();
     palette_->ToggleTool(ID_ViewMode, true);
+
+    editPalette_ = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+        wxTB_VERTICAL | wxTB_FLAT);
+    editPalette_->AddCheckTool(ID_Move, "Move", MakeToolIcon(ToolIcon::Move, iconSize),
+        wxNullBitmap, "Move (M): click objects, double-click to finish, then pick from and to points");
+    editPalette_->AddCheckTool(ID_Copy, "Copy", MakeToolIcon(ToolIcon::Copy, iconSize),
+        wxNullBitmap, "Copy (Shift+C): select objects, then pick from and to points");
+    editPalette_->AddCheckTool(ID_Rotate, "Rotate", MakeToolIcon(ToolIcon::Rotate, iconSize),
+        wxNullBitmap, "Rotate (R): select objects, choose centre and angle");
+    editPalette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
+        wxNullBitmap, "Group (G): select objects, then click to create a group");
+    editPalette_->AddCheckTool(ID_Ungroup, "Ungroup", MakeToolIcon(ToolIcon::Ungroup, iconSize),
+        wxNullBitmap, "Ungroup (Shift+G): select groups, then click to release them");
+    editPalette_->AddCheckTool(ID_Delete, "Delete", MakeToolIcon(ToolIcon::Delete, iconSize),
+        wxNullBitmap, "Delete (D): select objects, then click to delete them");
+    editPalette_->Realize();
 
     auto* root = new wxBoxSizer(wxVERTICAL);
     canvas_ = new DrawingCanvas(this);
     auto* work = new wxBoxSizer(wxHORIZONTAL);
     work->Add(palette_, 0, wxEXPAND);
+    work->Add(editPalette_, 0, wxEXPAND);
     work->Add(canvas_, 1, wxEXPAND);
     auto* layers = new wxPanel(this);
     auto* layerSizer = new wxBoxSizer(wxVERTICAL);
@@ -745,12 +749,12 @@ void MainFrame::SetMode(Mode mode) {
     palette_->ToggleTool(ID_Quadrant, mode_ == Mode::Quadrant);
     palette_->ToggleTool(ID_ThreePointArc, mode_ == Mode::ThreePointArc);
     palette_->ToggleTool(ID_Text, mode_ == Mode::Text);
-    palette_->ToggleTool(ID_Move, mode_ == Mode::Move);
-    palette_->ToggleTool(ID_Copy, mode_ == Mode::Copy);
-    palette_->ToggleTool(ID_Rotate, mode_ == Mode::Rotate);
-    palette_->ToggleTool(ID_Group, mode_ == Mode::Group);
-    palette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
-    palette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
+    editPalette_->ToggleTool(ID_Move, mode_ == Mode::Move);
+    editPalette_->ToggleTool(ID_Copy, mode_ == Mode::Copy);
+    editPalette_->ToggleTool(ID_Rotate, mode_ == Mode::Rotate);
+    editPalette_->ToggleTool(ID_Group, mode_ == Mode::Group);
+    editPalette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
+    editPalette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();

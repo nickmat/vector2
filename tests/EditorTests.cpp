@@ -375,6 +375,36 @@ int main(int argc, char** argv) {
     }
     Check(canvas != nullptr, "find drawing canvas");
     if (canvas) {
+        const int viewTool = frame->GetMenuBar()->FindMenuItem("View", "View mode");
+        const int drawingTool = frame->GetMenuBar()->FindMenuItem("Draw", "Line");
+        const int editingTool = frame->GetMenuBar()->FindMenuItem("Edit", "Move");
+        wxToolBar* drawingPalette = nullptr;
+        wxToolBar* editingPalette = nullptr;
+        for (auto* child : frame->GetChildren()) {
+            auto* toolbar = dynamic_cast<wxToolBar*>(child);
+            if (toolbar && toolbar->FindById(drawingTool)) drawingPalette = toolbar;
+            if (toolbar && toolbar->FindById(editingTool)) editingPalette = toolbar;
+        }
+        Check(drawingPalette && editingPalette && drawingPalette != editingPalette &&
+              drawingPalette->GetPosition().x + drawingPalette->GetSize().x <= editingPalette->GetPosition().x &&
+              editingPalette->GetPosition().x + editingPalette->GetSize().x <= canvas->GetPosition().x &&
+              drawingPalette->GetSize().x > 0 && editingPalette->GetSize().x > 0,
+              "two visible palette columns sit side by side before the canvas");
+        if (drawingPalette && editingPalette) {
+            Check(drawingPalette->GetToolState(viewTool), "view starts selected in drawing palette");
+            wxCommandEvent editTool(wxEVT_TOOL, editingTool);
+            editTool.SetEventObject(editingPalette);
+            editingPalette->GetEventHandler()->ProcessEvent(editTool);
+            Check(frame->IsMoveMode() && editingPalette->GetToolState(editingTool) && !drawingPalette->GetToolState(viewTool),
+                  "editing tool clears selection in drawing column");
+            wxCommandEvent drawTool(wxEVT_TOOL, drawingTool);
+            drawTool.SetEventObject(drawingPalette);
+            drawingPalette->GetEventHandler()->ProcessEvent(drawTool);
+            Check(!frame->IsMoveMode() && drawingPalette->GetToolState(drawingTool) && !editingPalette->GetToolState(editingTool),
+                  "drawing tool clears selection in editing column");
+            wxCommandEvent viewMode(wxEVT_MENU, viewTool);
+            frame->GetEventHandler()->ProcessEvent(viewMode);
+        }
         wxMenu* viewMenu = frame->GetMenuBar()->GetMenu(frame->GetMenuBar()->FindMenu("View"));
         const int gridId = viewMenu->FindItem("Show grid");
         Check(gridId != wxNOT_FOUND, "find grid visibility menu");

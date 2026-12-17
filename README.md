@@ -6,7 +6,7 @@ The application icon is derived from `vector.gif`: `assets/vector.ico` provides 
 
 ## Using the application
 
-- View, drawing and editing modes are on the tool palette at the left; the top toolbar holds file, undo/redo, snap and zoom actions. Hover over an icon for its name.
+- View and drawing modes are in the left column of the tool palette; editing modes are in the right column. The top toolbar holds file, undo/redo, snap and zoom actions. Hover over an icon for its name.
 - Select **Line** (L), click to set its start point, move the mouse to preview, and click to set its end.
 - Select **Polyline** (P), click to set the start and subsequent points, and double-click to set the final point and finish. A polyline needs at least two distinct consecutive points; double-clicking the last point already placed also finishes it. Press Escape to cancel the entire unfinished element. Unfinished elements are previews and are not saved.
 - Select **Polygon** (Shift+P) and draw it like a polyline. Its last point is automatically connected to the first, with the closing edge shown in the preview. Like a polyline, it needs at least two points; it is unfilled, can be selected and moved as one element, and is saved as an SVG polygon.

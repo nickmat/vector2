@@ -83,6 +83,7 @@ private:
     vector2::DrawingState state_;
     DrawingCanvas* canvas_ = nullptr;
     wxToolBar* palette_ = nullptr;
+    wxToolBar* editPalette_ = nullptr;
     wxCheckListBox* layerList_ = nullptr;
     wxString notice_;
     wxStaticText* instruction_ = nullptr;
