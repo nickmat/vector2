@@ -20,9 +20,9 @@ void DrawPolylinePreview(wxGraphicsContext& gc, const std::vector<Point>& points
                          bool closed, double offsetX, double offsetY, double scale);
 void DrawDocumentElements(wxGraphicsContext& gc, const DrawingState& state, bool moveMode, bool groupMode,
                           const std::optional<Point>& candidate, double offsetX, double offsetY, double scale,
-                          bool rotateMode = false, bool mirrorMode = false, bool scaleMode = false);
+                          bool rotateMode = false, bool mirrorMode = false, bool scaleMode = false, bool stretchMode = false);
 void DrawSelectionBox(wxGraphicsContext& gc, const DrawingState& state, const std::optional<Point>& candidate,
-                      double offsetX, double offsetY, double scale);
+                      double offsetX, double offsetY, double scale, bool pointsOnly = false);
 }
 
 class MainFrame : public wxFrame {
@@ -56,15 +56,16 @@ public:
     bool IsCopyMode() const { return mode_ == Mode::Copy; }
     bool IsRotateMode() const { return mode_ == Mode::Rotate; }
     bool IsScaleMode() const { return mode_ == Mode::Scale; }
+    bool IsStretchMode() const { return mode_ == Mode::Stretch; }
     bool IsMirrorMode() const { return mode_ == Mode::Mirror; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
     bool IsDeleteMode() const { return mode_ == Mode::Delete; }
-    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsMirrorMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
+    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsStretchMode() || IsMirrorMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Mirror, Group, Ungroup, Delete };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Mirror, Group, Ungroup, Delete };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

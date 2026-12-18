@@ -405,6 +405,76 @@ int main() {
 
     {
         vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
+        document.layers[0].elements.push_back(vector2::Element{vector2::Polyline{{{10, 0}, {15, 5}, {20, 0}}}});
+        vector2::Group group;
+        group.children.push_back(vector2::Element{vector2::Polygon{{{10, 0}, {12, 4}, {8, 4}}}});
+        group.children.push_back(vector2::Element{vector2::Circle{{10, 0}, 3}});
+        group.children.push_back(vector2::Element{vector2::Text{{10, 0}, "A", "Test Font", 5, 4, 6, 1, false, false}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{group}}});
+        vector2::DrawingState stretch;
+        stretch.Reset(document);
+        Check(!stretch.SelectTouch({5, 0}, 0.1, true) && stretch.SelectTouch({10, 0}, 0.1, true) &&
+              stretch.SelectedPoints().size() == 5, "touch selects only coincident defining points across groups and layers");
+        Check(stretch.FinishSelection() && stretch.MoveClick({0, 0}, true) == vector2::MoveResult::Accepted,
+              "point selection proceeds to from and to points");
+        const auto preview = stretch.StretchedPreview({2, 3});
+        const auto* previewLine = preview.empty() ? nullptr : vector2::As<vector2::Line>(preview[0]);
+        Check(preview.size() == 3 && previewLine && previewLine->start.x == 0 && previewLine->end.x == 12 && previewLine->end.y == 3,
+              "stretch preview moves only selected points");
+        stretch.SetLayerVisible(1, false);
+        Check(stretch.VisibleSelectedPoints().size() == 2 && stretch.StretchTo({2, 3}) == vector2::RotateResult::HiddenLayer,
+              "stretch hides point markers on hidden layers but still changes their selected points");
+        const auto* line = vector2::As<vector2::Line>(stretch.GetDocument().layers[0].elements[0]);
+        const auto* polyline = vector2::As<vector2::Polyline>(stretch.GetDocument().layers[0].elements[1]);
+        const auto* movedGroup = vector2::As<vector2::Group>(stretch.GetDocument().layers[1].elements[0]);
+        const auto* polygon = movedGroup ? vector2::As<vector2::Polygon>(movedGroup->children[0]) : nullptr;
+        const auto* circle = movedGroup ? vector2::As<vector2::Circle>(movedGroup->children[1]) : nullptr;
+        const auto* text = movedGroup ? vector2::As<vector2::Text>(movedGroup->children[2]) : nullptr;
+        Check(line && line->start.x == 0 && line->end.x == 12 && line->end.y == 3 &&
+              polyline && polyline->points[0].x == 12 && polyline->points[1].x == 15 &&
+              polygon && polygon->points[0].y == 3 && polygon->points[1].y == 4 &&
+              circle && circle->centre.x == 12 && circle->radius == 3 && text && text->position.x == 12 && text->size == 5,
+              "stretch deforms points within grouped and ungrouped shapes without resizing circles or text");
+        Check(stretch.Undo() && !stretch.IsModified() && stretch.Redo(), "stretch undo and redo report hidden layer");
+        stretch.Undo();
+        stretch.SetLayerVisible(1, true);
+        stretch.MoveClick({9, -1}, true);
+        Check(stretch.MoveClick({11, 1}, true) == vector2::MoveResult::Accepted && stretch.SelectedPoints().size() == 5,
+              "rightward stretch box selects contained points only");
+        stretch.Cancel();
+        stretch.MoveClick({11, 1}, true);
+        Check(stretch.MoveClick({9, -1}, true) == vector2::MoveResult::Accepted && stretch.SelectedPoints().size() == 5,
+              "leftward stretch box selects the same points");
+        stretch.Cancel();
+        stretch.MoveClick({6, -1}, true);
+        Check(stretch.MoveClick({4, 1}, true) == vector2::MoveResult::EmptySelection,
+              "stretch box crossing a line without containing endpoints selects nothing");
+        document.layers[0].elements = {vector2::Element{vector2::CentreArc{{0, 0}, {10, 0}, {0, 10}}}};
+        document.layers.resize(1);
+        stretch.Reset(document);
+        Check(stretch.SelectTouch({10, 0}, 0.1, true) && stretch.FinishSelection() &&
+              stretch.MoveClick({0, 0}, true) == vector2::MoveResult::Accepted &&
+              stretch.StretchedPreview({-10, 0}).empty() &&
+              stretch.StretchTo({-10, 0}) == vector2::RotateResult::InvalidGeometry && !stretch.IsModified() &&
+              stretch.GetMoveStage() == vector2::MoveStage::To, "invalid stretched arc is rejected atomically");
+        Check(stretch.StretchTo({0, 0}) == vector2::RotateResult::NoChange &&
+              stretch.GetMoveStage() == vector2::MoveStage::To, "zero-distance stretch remains pending");
+        Check(stretch.StretchTo({0, 5}) == vector2::RotateResult::Done && stretch.IsModified(),
+              "valid arc stretch succeeds after rejection");
+        wxString path = wxFileName::CreateTempFileName("vector2-stretch");
+        Check(!path.empty(), "create stretch SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(stretch.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error) &&
+                  vector2::As<vector2::CentreArc>(loaded.layers[0].elements[0]), "stretched arc round-trips through SVG");
+            Check(wxRemoveFile(path), "remove stretch SVG fixture");
+        }
+    }
+
+    {
+        vector2::Document document;
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{10, 0}, {20, 0}}});
         vector2::Group group;
         group.children.push_back(vector2::Element{vector2::CentreArc{{0, 20}, {10, 20}, {0, 30}}});

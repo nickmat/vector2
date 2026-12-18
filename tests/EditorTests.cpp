@@ -65,7 +65,7 @@ wxImage RenderGrid(vector2::GridMode mode, double offsetX = 3, double offsetY = 
     dc.SelectObject(wxNullBitmap);
     return bitmap.ConvertToImage();
 }
-wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vector2::Point>& candidate = {}, bool groupMode = false, bool mirrorMode = false) {
+wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vector2::Point>& candidate = {}, bool groupMode = false, bool mirrorMode = false, bool stretchMode = false) {
     wxBitmap bitmap(160, 160);
     wxMemoryDC dc(bitmap);
     dc.SetBackground(*wxWHITE_BRUSH);
@@ -73,8 +73,9 @@ wxImage RenderMove(const vector2::DrawingState& state, const std::optional<vecto
     {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
         if (gc) {
-            vector2::DrawDocumentElements(*gc, state, !groupMode && !mirrorMode, groupMode || mirrorMode, candidate, 10, 10, 4, false, mirrorMode);
-            vector2::DrawSelectionBox(*gc, state, candidate, 10, 10, 4);
+            vector2::DrawDocumentElements(*gc, state, !groupMode && !mirrorMode && !stretchMode, groupMode || mirrorMode || stretchMode,
+                                          candidate, 10, 10, 4, false, mirrorMode, false, stretchMode);
+            vector2::DrawSelectionBox(*gc, state, candidate, 10, 10, 4, stretchMode);
         } else Check(false, "create move graphics context");
     }
     dc.SelectObject(wxNullBitmap);
@@ -276,6 +277,20 @@ int main(int argc, char** argv) {
             for (int y = 128; y <= 132; ++y)
                 mirrorInk = mirrorInk || mirrorPreview.GetBlue(x, y) > mirrorPreview.GetRed(x, y);
     Check(mirrorInk, "mirror preview draws reflected geometry in blue");
+    vector2::DrawingState stretchRender;
+    stretchRender.Reset(moveDocument);
+    Check(stretchRender.SelectTouch({25, 10}, 0.1, true) && stretchRender.FinishSelection() &&
+          stretchRender.MoveClick({0, 0}, true) == vector2::MoveResult::Accepted, "prepare stretch preview rendering");
+    const wxImage stretchPreview = RenderMove(stretchRender, vector2::Point{0, 10}, false, false, true);
+    const wxImage stretchMarkers = RenderMove(stretchRender, {}, false, false, true);
+    bool stretchInk = false;
+    if (stretchPreview.IsOk())
+        for (int x = 65; x <= 75; ++x)
+            for (int y = 65; y <= 75; ++y)
+                stretchInk = stretchInk || stretchPreview.GetBlue(x, y) > stretchPreview.GetRed(x, y);
+    Check(stretchInk && stretchMarkers.IsOk() && stretchMarkers.GetBlue(110, 50) > stretchMarkers.GetRed(110, 50) &&
+          stretchMarkers.GetBlue(30, 50) == stretchMarkers.GetRed(30, 50),
+          "stretch draws a deformed preview and marks only the selected point");
     vector2::Document polygonDocument;
     polygonDocument.drawingScale = 4;
     polygonDocument.layers[0].elements.push_back(vector2::Element{vector2::Polygon{{{5, 5}, {25, 5}, {25, 25}}}});
@@ -668,6 +683,59 @@ int main(int argc, char** argv) {
                 canvas->GetEventHandler()->ProcessEvent(escape);
                 Check(frame->IsRotateMode() && frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
                       "escape cancels rotation after centre");
+            }
+            const int stretchId = frame->GetMenuBar()->FindMenuItem("Edit", "Stretch");
+            wxToolBar* stretchPalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(stretchId)) stretchPalette = toolbar;
+            }
+            Check(stretchId != wxNOT_FOUND && stretchPalette, "stretch exists in menu and palette");
+            if (stretchPalette && stretchId != wxNOT_FOUND) {
+                wxCommandEvent tool(wxEVT_TOOL, stretchId);
+                tool.SetEventObject(stretchPalette);
+                stretchPalette->GetEventHandler()->ProcessEvent(tool);
+                Check(frame->IsStretchMode() && stretchPalette->GetToolState(stretchId), "stretch palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From && frame->State().SelectedPoints().size() == 1,
+                      "stretch touch selects one endpoint and finishes selection");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
+                Mouse(canvas, wxEVT_MOTION, 400, 220);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 400, 220);
+                Mouse(canvas, wxEVT_LEFT_UP, 400, 220);
+                const auto* stretched = vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[0]);
+                Check(stretched && stretched->end.y > stretched->start.y && frame->State().IsModified(),
+                      "stretch moves only selected endpoint");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(!frame->State().IsModified(), "undo stretch");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(frame->State().IsModified(), "redo stretch");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 390, 170);
+                Mouse(canvas, wxEVT_MOTION, 410, 190);
+                Mouse(canvas, wxEVT_LEFT_UP, 410, 190);
+                Check(frame->State().SelectedPoints().size() == 1, "rightward stretch box selects one endpoint");
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 410, 190);
+                Mouse(canvas, wxEVT_MOTION, 390, 170);
+                Mouse(canvas, wxEVT_LEFT_UP, 390, 170);
+                Check(frame->State().SelectedPoints().size() == 1, "leftward stretch box selects same endpoint");
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                wxCommandEvent menu(wxEVT_MENU, stretchId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(menu);
+                Check(frame->IsStretchMode() && stretchPalette->GetToolState(stretchId), "stretch menu updates palette");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 400, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 400, 180);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().SelectedPoints().empty() && !frame->State().IsModified(), "escape cancels stretch");
             }
             const int scaleId = frame->GetMenuBar()->FindMenuItem("Edit", "Scale");
             wxToolBar* scalePalette = nullptr;

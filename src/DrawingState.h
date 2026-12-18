@@ -57,15 +57,19 @@ public:
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
     const std::optional<Point>& ScaleBase() const { return scaleBase_; }
 
-    bool SelectTouch(Point point, double tolerance) {
-        if (selectionComplete_ || !std::isfinite(tolerance) || tolerance < 0) return false;
+    bool SelectTouch(Point point, double tolerance, bool pointsOnly = false) {
+        if (selectionComplete_ || !FinitePoint(point) || !std::isfinite(tolerance) || tolerance < 0) return false;
         std::vector<std::size_t> hits;
         std::size_t index = 0;
         for (const auto& layer : document_.layers) {
             for (const auto& element : layer.elements) {
                 const std::size_t first = index;
-                ForEachPoint(element, [&](const Point&) { ++index; });
-                if (layer.visible && HitTest(element, point, tolerance))
+                ForEachPoint(element, [&](const Point& p) {
+                    if (pointsOnly && layer.visible && std::hypot(p.x - point.x, p.y - point.y) <= tolerance)
+                        hits.push_back(index);
+                    ++index;
+                });
+                if (!pointsOnly && layer.visible && HitTest(element, point, tolerance))
                     for (std::size_t i = first; i < index; ++i) hits.push_back(i);
             }
         }
@@ -105,7 +109,7 @@ public:
 
     // Lines use their points; circles use their circumference for box selection.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
-    MoveResult MoveClick(Point p) {
+    MoveResult MoveClick(Point p, bool pointsOnly = false) {
         switch (GetMoveStage()) {
         case MoveStage::BoxFirst:
             boxStart_ = p;
@@ -116,7 +120,7 @@ public:
                 return MoveResult::Rejected;
             boxEnd_ = p;
             lastPoint_ = p;
-            AddToSelection(ComputeSelection(*boxStart_, p));
+            AddToSelection(ComputeSelection(*boxStart_, p, pointsOnly));
             if (selected_.empty()) {
                 ResetMove();
                 return MoveResult::EmptySelection;
@@ -146,6 +150,36 @@ public:
         }
         }
         return MoveResult::Rejected;
+    }
+
+    RotateResult StretchTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || selected_.empty()) return RotateResult::NotReady;
+        const Point delta{point.x - moveFrom_->x, point.y - moveFrom_->y};
+        if (!FinitePoint(point) || !FinitePoint(delta)) return RotateResult::InvalidGeometry;
+        if (std::hypot(delta.x, delta.y) < 1e-9) return RotateResult::NoChange;
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t index = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& elements = document_.layers[layer].elements;
+            edit.beforeLayers.push_back(elements);
+            for (const auto& element : elements) {
+                Element stretched = element;
+                const bool changed = StretchElement(stretched, index, delta);
+                if (changed) {
+                    if (!ValidElement(stretched)) return RotateResult::InvalidGeometry;
+                    edit.affectedLayers.push_back(layer);
+                    hidden = hidden || !document_.layers[layer].visible;
+                }
+                edit.afterLayers[layer].push_back(std::move(stretched));
+            }
+        }
+        if (edit.affectedLayers.empty()) return RotateResult::NotReady;
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? RotateResult::HiddenLayer : RotateResult::Done;
     }
 
     CopyResult CopyTo(Point point) {
@@ -264,6 +298,20 @@ public:
         return points;
     }
 
+    std::vector<Point> VisibleSelectedPoints() const {
+        std::vector<Point> points;
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                ForEachPoint(element, [&](const Point& point) {
+                    if (layer.visible && std::binary_search(selected_.begin(), selected_.end(), index)) points.push_back(point);
+                    ++index;
+                });
+            }
+        }
+        return points;
+    }
+
     GroupResult GroupSelection() {
         if (!document_.layers[activeLayer_].visible) return GroupResult::HiddenTarget;
         Edit edit{Edit::Kind::ReplaceElements};
@@ -337,6 +385,25 @@ public:
         if (edit.affectedLayers.empty()) return DeleteResult::EmptySelection;
         Push(std::move(edit));
         return hidden ? DeleteResult::HiddenLayer : DeleteResult::Done;
+    }
+
+    std::vector<Element> StretchedPreview(Point point) const {
+        std::vector<Element> result;
+        if (!moveFrom_ || !FinitePoint(point)) return result;
+        const Point delta{point.x - moveFrom_->x, point.y - moveFrom_->y};
+        if (!FinitePoint(delta)) return result;
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                Element stretched = element;
+                const bool changed = StretchElement(stretched, index, delta);
+                if (changed) {
+                    if (!ValidElement(stretched)) return {};
+                    if (layer.visible) result.push_back(std::move(stretched));
+                }
+            }
+        }
+        return result;
     }
 
     std::vector<Element> ScaledPreview(Point point) const {
@@ -706,6 +773,19 @@ private:
         return hidden ? CopyResult::HiddenLayer : CopyResult::Done;
     }
 
+    bool StretchElement(Element& element, std::size_t& index, Point delta) const {
+        bool changed = false;
+        ForEachPoint(element, [&](Point& point) {
+            if (std::binary_search(selected_.begin(), selected_.end(), index)) {
+                point.x += delta.x;
+                point.y += delta.y;
+                changed = true;
+            }
+            ++index;
+        });
+        return changed;
+    }
+
     std::optional<double> ScaleFactor(Point point) const {
         if (!moveFrom_ || !scaleBase_ || !FinitePoint(point)) return {};
         const double base = std::hypot(scaleBase_->x - moveFrom_->x, scaleBase_->y - moveFrom_->y);
@@ -820,7 +900,7 @@ private:
         selected_.erase(std::unique(selected_.begin(), selected_.end()), selected_.end());
     }
 
-    std::vector<std::size_t> ComputeSelection(Point a, Point b) const {
+    std::vector<std::size_t> ComputeSelection(Point a, Point b, bool pointsOnly) const {
         const bool crossing = b.x < a.x;
         const double minX = std::min(a.x, b.x), maxX = std::max(a.x, b.x);
         const double minY = std::min(a.y, b.y), maxY = std::max(a.y, b.y);
@@ -829,8 +909,12 @@ private:
         for (const auto& layer : document_.layers) {
             for (const auto& element : layer.elements) {
                 const std::size_t first = i;
-                ForEachPoint(element, [&](const Point&) { ++i; });
-                if (layer.visible && i != first && ElementInBox(element, minX, minY, maxX, maxY, crossing)) {
+                ForEachPoint(element, [&](const Point& p) {
+                    if (pointsOnly && layer.visible && p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY)
+                        selected.push_back(i);
+                    ++i;
+                });
+                if (!pointsOnly && layer.visible && i != first && ElementInBox(element, minX, minY, maxX, maxY, crossing)) {
                     for (std::size_t index = first; index < i; ++index)
                         selected.push_back(index);
                 }
