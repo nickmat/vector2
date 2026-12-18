@@ -684,6 +684,52 @@ int main(int argc, char** argv) {
                 Check(frame->IsRotateMode() && frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
                       "escape cancels rotation after centre");
             }
+            const int breakId = frame->GetMenuBar()->FindMenuItem("Edit", "Break");
+            wxToolBar* breakPalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(breakId)) breakPalette = toolbar;
+            }
+            Check(breakId != wxNOT_FOUND && breakPalette, "break exists in menu and palette");
+            if (breakPalette && breakId != wxNOT_FOUND) {
+                wxCommandEvent tool(wxEVT_TOOL, breakId);
+                tool.SetEventObject(breakPalette);
+                breakPalette->GetEventHandler()->ProcessEvent(tool);
+                Check(frame->IsBreakMode() && breakPalette->GetToolState(breakId), "break palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_DCLICK, 500, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 500, 300);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From, "break selection waits for first point");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 250);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 250);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 250);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 250);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::To && !frame->State().IsModified(),
+                      "break rejects coincident cutting points");
+                Mouse(canvas, wxEVT_MOTION, 350, 300);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 300);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 300);
+                Check(Lines(frame) == 2 && frame->State().IsModified(), "break creates two lines using extended guide");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(Lines(frame) == 1 && !frame->State().IsModified(), "undo break");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(Lines(frame) == 2, "redo break");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                wxCommandEvent menu(wxEVT_MENU, breakId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(menu);
+                Check(frame->IsBreakMode() && breakPalette->GetToolState(breakId), "break menu updates palette");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 250);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().SelectedPoints().empty() && !frame->State().IsModified(), "escape cancels break");
+            }
             const int stretchId = frame->GetMenuBar()->FindMenuItem("Edit", "Stretch");
             wxToolBar* stretchPalette = nullptr;
             for (auto* child : frame->GetChildren()) {

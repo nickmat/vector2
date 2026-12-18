@@ -39,6 +39,7 @@ enum {
     ID_Rotate,
     ID_Scale,
     ID_Stretch,
+    ID_Break,
     ID_Mirror,
     ID_Group,
     ID_Ungroup,
@@ -61,7 +62,7 @@ constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Mirror, Group, Ungroup, Delete };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -107,6 +108,15 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.DrawLine(hi, size / 2, hi - dot, size / 2 - dot);
             dc.DrawLine(hi, size / 2, hi - dot, size / 2 + dot);
             dc.DrawLine(size / 2, size / 2, size / 2, m);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Break) {
+            const int c = size / 2;
+            dc.DrawLine(m, c, c - dot, c);
+            dc.DrawLine(c + dot, c, hi, c);
+            dc.DrawLine(c - dot, hi, c + dot, m);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -484,6 +494,7 @@ MainFrame::MainFrame()
     edit->AppendCheckItem(ID_Rotate, "&Rotate\tR");
     edit->AppendCheckItem(ID_Scale, "&Scale\tS");
     edit->AppendCheckItem(ID_Stretch, "S&tretch\tShift+S");
+    edit->AppendCheckItem(ID_Break, "Brea&k\tShift+B");
     edit->AppendCheckItem(ID_Mirror, "Mi&rror\tShift+M");
     edit->AppendCheckItem(ID_Group, "&Group\tG");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
@@ -574,6 +585,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Scale (S): select objects, then choose centre, base and scale points");
     editPalette_->AddCheckTool(ID_Stretch, "Stretch", MakeToolIcon(ToolIcon::Stretch, iconSize),
         wxNullBitmap, "Stretch (Shift+S): select points, then choose from and to points");
+    editPalette_->AddCheckTool(ID_Break, "Break", MakeToolIcon(ToolIcon::Break, iconSize),
+        wxNullBitmap, "Break (Shift+B): select elements, then choose two points on the cutting line");
     editPalette_->AddCheckTool(ID_Mirror, "Mirror", MakeToolIcon(ToolIcon::Mirror, iconSize),
         wxNullBitmap, "Mirror (Shift+M): select objects, then choose two points on the mirror line");
     editPalette_->AddCheckTool(ID_Group, "Group", MakeToolIcon(ToolIcon::Group, iconSize),
@@ -637,6 +650,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Rotate); }, ID_Rotate);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Scale); }, ID_Scale);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Stretch); }, ID_Stretch);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Break); }, ID_Break);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
@@ -678,6 +692,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Rotate); }, ID_Rotate);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Scale); }, ID_Scale);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Stretch); }, ID_Stretch);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Break); }, ID_Break);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
@@ -818,6 +833,7 @@ void MainFrame::SetMode(Mode mode) {
     editPalette_->ToggleTool(ID_Rotate, mode_ == Mode::Rotate);
     editPalette_->ToggleTool(ID_Scale, mode_ == Mode::Scale);
     editPalette_->ToggleTool(ID_Stretch, mode_ == Mode::Stretch);
+    editPalette_->ToggleTool(ID_Break, mode_ == Mode::Break);
     editPalette_->ToggleTool(ID_Mirror, mode_ == Mode::Mirror);
     editPalette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     editPalette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
@@ -844,7 +860,8 @@ void MainFrame::UpdateInformation() {
             {ID_Line, "&Line\tL"}, {ID_Polyline, "&Polyline\tP"}, {ID_Polygon, "P&olygon\tShift+P"},
             {ID_Box, "&Box\tB"}, {ID_Circle, "&Circle\tC"}, {ID_Quadrant, "&Quadrant\tQ"},
             {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Copy, "&Copy\tShift+C"}, {ID_Rotate, "&Rotate\tR"},
-            {ID_Scale, "&Scale\tS"}, {ID_Stretch, "S&tretch\tShift+S"}, {ID_Mirror, "Mi&rror\tShift+M"}, {ID_Group, "&Group\tG"},
+            {ID_Scale, "&Scale\tS"}, {ID_Stretch, "S&tretch\tShift+S"}, {ID_Break, "Brea&k\tShift+B"},
+            {ID_Mirror, "Mi&rror\tShift+M"}, {ID_Group, "&Group\tG"},
             {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
             wxString label(entry.second);
@@ -867,6 +884,12 @@ void MainFrame::UpdateInformation() {
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Ungroup: click to release the selected groups. Esc cancels."
                 : "Ungroup: click groups; double-click an object or empty space to finish, or use a box. Esc cancels.")
+        : IsBreakMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Break: choose the first point on the cutting line. Esc cancels."
+                : state_.GetMoveStage() == vector2::MoveStage::To
+                    ? "Break: choose the second point on the cutting line. Esc cancels."
+                    : "Break: select elements; double-click to finish, or use a box. Groups and text are excluded.")
         : IsStretchMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Stretch: choose the from point. Esc cancels."
@@ -1198,9 +1221,9 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
     vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode() || frame_->IsCopyMode(),
-                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode(), candidate_,
+                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode() || frame_->IsBreakMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode(), frame_->IsMirrorMode(), frame_->IsScaleMode(), frame_->IsStretchMode());
-    if ((frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode()) && frame_->State().MoveFrom() && candidate_)
+    if ((frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsBreakMode()) && frame_->State().MoveFrom() && candidate_)
         vector2::DrawRotationGuide(*gc, *frame_->State().MoveFrom(), *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
     if (frame_->IsSelectionMode())
         vector2::DrawSelectionBox(*gc, frame_->State(), candidate_, offsetX_, offsetY_, pixelsPerUnit_, frame_->IsStretchMode());
@@ -1286,7 +1309,7 @@ double DrawingCanvas::TouchTolerance() const {
 }
 
 bool DrawingCanvas::SelectTouch(wxPoint position) {
-    return frame_->State().SelectTouch(ToDrawing(position), TouchTolerance(), frame_->IsStretchMode());
+    return frame_->State().SelectTouch(ToDrawing(position), TouchTolerance(), frame_->IsStretchMode(), frame_->IsBreakMode());
 }
 
 void DrawingCanvas::HandleSelectionResult(vector2::MoveResult result) {
@@ -1328,6 +1351,20 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
             return;
         }
         const auto stage = frame_->State().GetMoveStage();
+        if (frame_->IsBreakMode() && stage == vector2::MoveStage::To) {
+            switch (frame_->State().BreakTo(*candidate_)) {
+            case vector2::BreakResult::Done: break;
+            case vector2::BreakResult::HiddenLayer: frame_->SetNotice("Broken elements, including elements on a hidden layer."); break;
+            case vector2::BreakResult::NoIntersection: frame_->SetNotice("Nothing found to break."); break;
+            case vector2::BreakResult::InvalidLine: frame_->SetNotice("Choose two distinct points for the cutting line."); break;
+            case vector2::BreakResult::InvalidGeometry: frame_->SetNotice("Cannot break the selection with this line: invalid resulting geometry."); break;
+            case vector2::BreakResult::NotReady: frame_->SetNotice("No elements selected to break."); break;
+            }
+            UpdateScrollbars();
+            frame_->UpdateInformation();
+            Refresh(false);
+            return;
+        }
         if (frame_->IsStretchMode() && stage == vector2::MoveStage::To) {
             switch (frame_->State().StretchTo(*candidate_)) {
             case vector2::RotateResult::Done: break;
@@ -1406,7 +1443,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         // A subsequent double-click must not commit this tentative box corner.
         if (stage == vector2::MoveStage::BoxSecond)
             selectionBeforeBoxClick_ = frame_->State().SaveSelection();
-        const auto result = frame_->State().MoveClick(*candidate_, frame_->IsStretchMode());
+        const auto result = frame_->State().MoveClick(*candidate_, frame_->IsStretchMode(), frame_->IsBreakMode());
         if (firstCorner && result == vector2::MoveResult::Accepted) {
             selectionPressPosition_ = event.GetPosition();
             selectionPress_ = true;
@@ -1502,7 +1539,7 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
         if (frame_->IsSelectionMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
             if (dragged) {
                 UpdateCandidate(event.GetPosition());
-                HandleSelectionResult(frame_->State().MoveClick(*candidate_, frame_->IsStretchMode()));
+                HandleSelectionResult(frame_->State().MoveClick(*candidate_, frame_->IsStretchMode(), frame_->IsBreakMode()));
             } else {
                 SelectTouch(pressPosition);
             }

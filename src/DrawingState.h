@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Document.h"
+#include "BreakGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,7 @@ enum class CopyResult { Done, HiddenLayer, InvalidGeometry, NotReady };
 enum class RotateResult { Done, HiddenLayer, NoChange, InvalidGeometry, NotReady };
 enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
 enum class DeleteResult { Done, HiddenLayer, EmptySelection };
+enum class BreakResult { Done, HiddenLayer, NoIntersection, InvalidLine, InvalidGeometry, NotReady };
 
 class DrawingState {
 public:
@@ -57,7 +59,7 @@ public:
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
     const std::optional<Point>& ScaleBase() const { return scaleBase_; }
 
-    bool SelectTouch(Point point, double tolerance, bool pointsOnly = false) {
+    bool SelectTouch(Point point, double tolerance, bool pointsOnly = false, bool breakOnly = false) {
         if (selectionComplete_ || !FinitePoint(point) || !std::isfinite(tolerance) || tolerance < 0) return false;
         std::vector<std::size_t> hits;
         std::size_t index = 0;
@@ -69,7 +71,7 @@ public:
                         hits.push_back(index);
                     ++index;
                 });
-                if (!pointsOnly && layer.visible && HitTest(element, point, tolerance))
+                if (!pointsOnly && (!breakOnly || Breakable(element)) && layer.visible && HitTest(element, point, tolerance))
                     for (std::size_t i = first; i < index; ++i) hits.push_back(i);
             }
         }
@@ -109,7 +111,7 @@ public:
 
     // Lines use their points; circles use their circumference for box selection.
     // The selection is fixed when the box is completed, so later visibility changes don't alter it.
-    MoveResult MoveClick(Point p, bool pointsOnly = false) {
+    MoveResult MoveClick(Point p, bool pointsOnly = false, bool breakOnly = false) {
         switch (GetMoveStage()) {
         case MoveStage::BoxFirst:
             boxStart_ = p;
@@ -120,7 +122,7 @@ public:
                 return MoveResult::Rejected;
             boxEnd_ = p;
             lastPoint_ = p;
-            AddToSelection(ComputeSelection(*boxStart_, p, pointsOnly));
+            AddToSelection(ComputeSelection(*boxStart_, p, pointsOnly, breakOnly));
             if (selected_.empty()) {
                 ResetMove();
                 return MoveResult::EmptySelection;
@@ -150,6 +152,39 @@ public:
         }
         }
         return MoveResult::Rejected;
+    }
+
+    BreakResult BreakTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || selected_.empty()) return BreakResult::NotReady;
+        const auto line = MakeBreakLine(*moveFrom_, point);
+        if (!line) return BreakResult::InvalidLine;
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t index = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            edit.beforeLayers.push_back(document_.layers[layer].elements);
+            for (const auto& element : document_.layers[layer].elements) {
+                const bool selected = ElementSelected(element, index);
+                std::vector<Element> pieces;
+                const auto result = selected ? BreakElementGeometry(element, *line, pieces) : BreakGeometryResult::Unchanged;
+                if (result == BreakGeometryResult::Invalid) return BreakResult::InvalidGeometry;
+                if (result == BreakGeometryResult::Broken) {
+                    edit.affectedLayers.push_back(layer);
+                    hidden = hidden || !document_.layers[layer].visible;
+                    for (auto& piece : pieces) edit.afterLayers[layer].push_back(std::move(piece));
+                } else edit.afterLayers[layer].push_back(element);
+            }
+        }
+        if (edit.affectedLayers.empty()) {
+            lastPoint_ = point;
+            Cancel();
+            return BreakResult::NoIntersection;
+        }
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? BreakResult::HiddenLayer : BreakResult::Done;
     }
 
     RotateResult StretchTo(Point point) {
@@ -900,7 +935,7 @@ private:
         selected_.erase(std::unique(selected_.begin(), selected_.end()), selected_.end());
     }
 
-    std::vector<std::size_t> ComputeSelection(Point a, Point b, bool pointsOnly) const {
+    std::vector<std::size_t> ComputeSelection(Point a, Point b, bool pointsOnly, bool breakOnly) const {
         const bool crossing = b.x < a.x;
         const double minX = std::min(a.x, b.x), maxX = std::max(a.x, b.x);
         const double minY = std::min(a.y, b.y), maxY = std::max(a.y, b.y);
@@ -914,7 +949,7 @@ private:
                         selected.push_back(i);
                     ++i;
                 });
-                if (!pointsOnly && layer.visible && i != first && ElementInBox(element, minX, minY, maxX, maxY, crossing)) {
+                if (!pointsOnly && (!breakOnly || Breakable(element)) && layer.visible && i != first && ElementInBox(element, minX, minY, maxX, maxY, crossing)) {
                     for (std::size_t index = first; index < i; ++index)
                         selected.push_back(index);
                 }

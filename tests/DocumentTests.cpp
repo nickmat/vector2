@@ -404,6 +404,86 @@ int main() {
     }
 
     {
+        using namespace vector2;
+        const auto cutter = MakeBreakLine({5, 50}, {5, 51});
+        Check(cutter.has_value(), "valid infinite break line");
+        const auto check = [&](Element element, std::size_t count, const char* message) {
+            std::vector<Element> pieces;
+            const auto result = BreakElementGeometry(element, *cutter, pieces);
+            Check(result == BreakGeometryResult::Broken && pieces.size() == count, message);
+            return pieces;
+        };
+        auto pieces = check(Element{Line{{0, 0}, {10, 0}}}, 2, "line splits beyond guide endpoints");
+        Check(pieces.size() == 2 && As<Line>(pieces[0])->end.x == 5 && As<Line>(pieces[1])->start.x == 5,
+              "line pieces meet at intersection");
+        pieces = check(Element{vector2::Polyline{{{0, 0}, {5, 1}, {10, 0}, {0, 2}}}}, 3, "polyline splits at vertex and later crossing");
+        pieces = check(Element{vector2::Polygon{{{0, 0}, {10, 0}, {10, 10}, {0, 10}}}}, 2, "polygon opens and splits at both crossings");
+        Check(pieces.size() == 2 && As<vector2::Polyline>(pieces[0]) && As<vector2::Polyline>(pieces[1]), "broken polygon pieces are open polylines");
+        pieces = check(Element{Circle{{5, 0}, 5}}, 2, "circle splits into two centre arcs");
+        Check(pieces.size() == 2 && As<CentreArc>(pieces[0]) && As<CentreArc>(pieces[1]), "circle pieces preserve centre arc representation");
+        pieces = check(Element{CentreArc{{0, 0}, {10, 0}, {-10, 0}}}, 2, "centre arc is split");
+        Check(pieces.size() == 2 && As<CentreArc>(pieces[0]) && As<CentreArc>(pieces[1]), "centre arc type preserved");
+        pieces = check(Element{ThreePointArc{{10, 0}, {-10, 0}, {0, 10}}}, 2, "three-point arc is split");
+        Check(pieces.size() == 2 && As<ThreePointArc>(pieces[0]) && As<ThreePointArc>(pieces[1]), "three-point arc type preserved");
+        pieces = check(Element{ThreePointArc{{-10, 0}, {10, 0}, {0, 10}}}, 2, "counterclockwise three-point arc splits");
+        Check(pieces.size() == 2 && Geometry(*As<ThreePointArc>(pieces[0]))->sweep < 0 &&
+              Geometry(*As<ThreePointArc>(pieces[1]))->sweep < 0, "three-point arc sweep direction preserved");
+        const auto horizontal = MakeBreakLine({-1, 0}, {1, 0});
+        std::vector<Element> longArcPieces;
+        Check(BreakElementGeometry(Element{CentreArc{{0, 0}, {0, -10}, {-10, -10}}}, *horizontal, longArcPieces) == BreakGeometryResult::Broken &&
+              longArcPieces.size() == 3, "long centre arc splits at both circle intersections");
+        pieces = check(Element{ThreePointArc{{0, 0}, {10, 0}, {3, 0}}}, 2, "straight three-point arc splits");
+        Check(pieces.size() == 2 && As<ThreePointArc>(pieces[0]) && As<ThreePointArc>(pieces[1]), "straight pieces retain arc type");
+        std::vector<Element> none;
+        Check(BreakElementGeometry(Element{Line{{5, 0}, {10, 0}}}, *cutter, none) == BreakGeometryResult::Unchanged,
+              "line endpoint is not split");
+        Check(BreakElementGeometry(Element{vector2::Polyline{{{5, 0}, {5, 5}, {5, 10}}}}, *cutter, none) == BreakGeometryResult::Unchanged,
+              "a polyline coincident with the cutter is not split");
+        const auto tangent = MakeBreakLine({0, 5}, {1, 5});
+        Check(BreakElementGeometry(Element{Circle{{0, 0}, 5}}, *tangent, none) == BreakGeometryResult::Unchanged,
+              "tangent circle is unchanged");
+        Check(BreakElementGeometry(Element{CentreArc{{0, 0}, {5, 0}, {0, 5}}}, *tangent, none) == BreakGeometryResult::Unchanged,
+              "arc endpoint intersection does not split");
+        Group nested; nested.children.push_back(Element{Line{{0, 5}, {10, 5}}});
+        Group outer; outer.children.push_back(Element{nested});
+        DrawingState grouped; Document groupDoc; groupDoc.layers[0].elements.push_back(Element{outer}); grouped.Reset(groupDoc);
+        Check(!grouped.SelectTouch({5, 5}, 0.1, false, true) &&
+              grouped.MoveClick({-1, 0}, false, true) == MoveResult::Accepted &&
+              grouped.MoveClick({11, 10}, false, true) == MoveResult::EmptySelection,
+              "nested groups cannot be selected by touch or box for break");
+        Document document;
+        document.layers[0].elements = {Element{Line{{0, 0}, {10, 0}}}, Element{Text{{0, 0}, "A", "Test", 5, 5, 6, 1}}};
+        Group group; group.children.push_back(Element{Line{{0, 5}, {10, 5}}});
+        document.layers.push_back(Layer{"Top", true, {Element{group}, Element{Circle{{5, 10}, 3}}}});
+        DrawingState state; state.Reset(document);
+        Check(!state.SelectTouch({2, 5}, 0.1, false, true), "break ignores group members");
+        Check(!state.SelectTouch({2, -2}, 0.1, false, true), "break ignores text");
+        Check(state.MoveClick({-1, -3}, false, true) == MoveResult::Accepted &&
+              state.MoveClick({12, 14}, false, true) == MoveResult::Accepted && state.SelectedPoints().size() == 3,
+              "break box selects eligible elements and excludes groups and text");
+        Check(state.MoveClick({5, 50}, false, true) == MoveResult::Accepted &&
+              state.BreakTo({5, 50}) == BreakResult::InvalidLine && state.GetMoveStage() == MoveStage::To,
+              "coincident cutting points are rejected");
+        state.SetLayerVisible(1, false);
+        Check(state.BreakTo({5, 51}) == BreakResult::HiddenLayer && state.GetDocument().layers[0].elements.size() == 3 &&
+              state.GetDocument().layers[1].elements.size() == 3, "break replaces selected shapes on their own layers");
+        Check(state.Undo() && !state.IsModified() && state.Redo(), "break is one undoable edit including hidden layer");
+        wxString path = wxFileName::CreateTempFileName("vector2-break");
+        Check(!path.empty(), "create break SVG fixture");
+        if (!path.empty()) {
+            wxString error; Document loaded;
+            Check(SaveSvg(state.GetDocument(), path, error) && LoadSvg(path, loaded, error) &&
+                  loaded.layers[1].elements.size() == 3, "broken shapes round-trip in SVG");
+            Check(wxRemoveFile(path), "remove break fixture");
+        }
+        state.Undo(); state.SetLayerVisible(1, true);
+        Check(state.SelectTouch({2, 0}, 0.1, false, true) && state.FinishSelection() &&
+              state.MoveClick({20, 0}, false, true) == MoveResult::Accepted &&
+              state.BreakTo({20, 1}) == BreakResult::NoIntersection && !state.IsModified(),
+              "nonintersecting cutter creates no edit");
+    }
+
+    {
         vector2::Document document;
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{0, 0}, {10, 0}}});
         document.layers[0].elements.push_back(vector2::Element{vector2::Polyline{{{10, 0}, {15, 5}, {20, 0}}}});
