@@ -55,6 +55,7 @@ public:
     const std::optional<Point>& BoxStart() const { return boxStart_; }
     const std::optional<Point>& BoxEnd() const { return boxEnd_; }
     const std::optional<Point>& MoveFrom() const { return moveFrom_; }
+    const std::optional<Point>& ScaleBase() const { return scaleBase_; }
 
     bool SelectTouch(Point point, double tolerance) {
         if (selectionComplete_ || !std::isfinite(tolerance) || tolerance < 0) return false;
@@ -161,6 +162,49 @@ public:
         double a, b;
         if (!MirrorMatrix(*moveFrom_, point, a, b)) return CopyResult::InvalidGeometry;
         return CopySelection(point, [&](Element& copy) { MirrorElement(copy, *moveFrom_, a, b); });
+    }
+
+    bool SetScaleBase(Point point) {
+        if (GetMoveStage() != MoveStage::To || scaleBase_ || !FinitePoint(point)) return false;
+        const double distance = std::hypot(point.x - moveFrom_->x, point.y - moveFrom_->y);
+        if (!std::isfinite(distance) || distance < 1e-9) return false;
+        scaleBase_ = point;
+        lastPoint_ = point;
+        return true;
+    }
+
+    RotateResult ScaleTo(Point point) {
+        if (GetMoveStage() != MoveStage::To || !scaleBase_ || selected_.empty()) return RotateResult::NotReady;
+        const auto factor = ScaleFactor(point);
+        if (!factor) return RotateResult::InvalidGeometry;
+        if (*factor == 1) {
+            lastPoint_ = point;
+            Cancel();
+            return RotateResult::NoChange;
+        }
+        Edit edit{Edit::Kind::ReplaceElements};
+        edit.beforeLayers.reserve(document_.layers.size());
+        edit.afterLayers.resize(document_.layers.size());
+        std::size_t index = 0;
+        bool hidden = false;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& elements = document_.layers[layer].elements;
+            edit.beforeLayers.push_back(elements);
+            for (const auto& element : elements) {
+                Element scaled = element;
+                if (ElementSelected(element, index)) {
+                    ScaleElement(scaled, *moveFrom_, *factor);
+                    if (!ValidElement(scaled)) return RotateResult::InvalidGeometry;
+                    edit.affectedLayers.push_back(layer);
+                    hidden = hidden || !document_.layers[layer].visible;
+                }
+                edit.afterLayers[layer].push_back(std::move(scaled));
+            }
+        }
+        if (edit.affectedLayers.empty()) return RotateResult::NotReady;
+        lastPoint_ = point;
+        Push(std::move(edit));
+        return hidden ? RotateResult::HiddenLayer : RotateResult::Done;
     }
 
     RotateResult RotateTo(Point point) {
@@ -293,6 +337,23 @@ public:
         if (edit.affectedLayers.empty()) return DeleteResult::EmptySelection;
         Push(std::move(edit));
         return hidden ? DeleteResult::HiddenLayer : DeleteResult::Done;
+    }
+
+    std::vector<Element> ScaledPreview(Point point) const {
+        std::vector<Element> result;
+        const auto factor = ScaleFactor(point);
+        if (!factor) return result;
+        std::size_t index = 0;
+        for (const auto& layer : document_.layers) {
+            for (const auto& element : layer.elements) {
+                const bool selected = ElementSelected(element, index);
+                if (!selected || !layer.visible) continue;
+                Element scaled = element;
+                ScaleElement(scaled, *moveFrom_, *factor);
+                if (ValidElement(scaled)) result.push_back(std::move(scaled));
+            }
+        }
+        return result;
     }
 
     std::vector<Element> MirroredPreview(Point point) const {
@@ -645,6 +706,32 @@ private:
         return hidden ? CopyResult::HiddenLayer : CopyResult::Done;
     }
 
+    std::optional<double> ScaleFactor(Point point) const {
+        if (!moveFrom_ || !scaleBase_ || !FinitePoint(point)) return {};
+        const double base = std::hypot(scaleBase_->x - moveFrom_->x, scaleBase_->y - moveFrom_->y);
+        const double distance = std::hypot(point.x - moveFrom_->x, point.y - moveFrom_->y);
+        const double factor = distance / base;
+        if (!std::isfinite(distance) || !std::isfinite(factor) || factor <= 0) return {};
+        return factor;
+    }
+
+    static void ScaleElement(Element& element, Point centre, double factor) {
+        if (auto* group = std::get_if<Group>(&element.shape)) {
+            for (auto& child : group->children) ScaleElement(child, centre, factor);
+            return;
+        }
+        ForEachPoint(element, [&](Point& p) {
+            p = {centre.x + (p.x - centre.x) * factor, centre.y + (p.y - centre.y) * factor};
+        });
+        if (auto* circle = std::get_if<Circle>(&element.shape)) circle->radius *= factor;
+        if (auto* text = std::get_if<Text>(&element.shape)) {
+            text->size *= factor;
+            text->width *= factor;
+            text->height *= factor;
+            text->descent *= factor;
+        }
+    }
+
     static bool MirrorMatrix(Point first, Point second, double& a, double& b) {
         if (!FinitePoint(first) || !FinitePoint(second)) return false;
         const double dx = second.x - first.x, dy = second.y - first.y;
@@ -722,6 +809,7 @@ private:
         boxStart_.reset();
         boxEnd_.reset();
         moveFrom_.reset();
+        scaleBase_.reset();
         selected_.clear();
         selectionComplete_ = false;
     }
@@ -841,6 +929,7 @@ private:
     std::optional<Point> boxStart_;
     std::optional<Point> boxEnd_;
     std::optional<Point> moveFrom_;
+    std::optional<Point> scaleBase_;
     std::vector<std::size_t> selected_;
     bool selectionComplete_ = false;
 };

@@ -669,6 +669,56 @@ int main(int argc, char** argv) {
                 Check(frame->IsRotateMode() && frame->State().SelectedPoints().empty() && !frame->State().IsModified(),
                       "escape cancels rotation after centre");
             }
+            const int scaleId = frame->GetMenuBar()->FindMenuItem("Edit", "Scale");
+            wxToolBar* scalePalette = nullptr;
+            for (auto* child : frame->GetChildren()) {
+                auto* toolbar = dynamic_cast<wxToolBar*>(child);
+                if (toolbar && toolbar->FindById(scaleId)) scalePalette = toolbar;
+            }
+            Check(scaleId != wxNOT_FOUND && scalePalette, "scale exists in menu and palette");
+            if (scalePalette && scaleId != wxNOT_FOUND) {
+                wxCommandEvent tool(wxEVT_TOOL, scaleId);
+                tool.SetEventObject(scalePalette);
+                scalePalette->GetEventHandler()->ProcessEvent(tool);
+                Check(frame->IsScaleMode() && scalePalette->GetToolState(scaleId), "scale palette selects mode");
+                frame->State().MarkSaved();
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Check(frame->State().GetMoveStage() == vector2::MoveStage::From, "scale selection waits for centre");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 180);
+                Check(!frame->State().ScaleBase() && !frame->State().IsModified(), "scale rejects centre as base");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                Mouse(canvas, wxEVT_LEFT_UP, 350, 180);
+                Check(frame->State().ScaleBase().has_value(), "scale waits for scale point after base");
+                Mouse(canvas, wxEVT_MOTION, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 280);
+                Mouse(canvas, wxEVT_LEFT_UP, 300, 280);
+                const auto* scaled = vector2::As<vector2::Line>(frame->State().GetDocument().layers[0].elements[0]);
+                Check(scaled && std::abs((scaled->end.x - scaled->start.x) - 200 / canvas->ZoomFactor()) < 1e-8 &&
+                      std::abs(scaled->end.y - scaled->start.y) < 1e-8 && frame->State().IsModified(),
+                      "scale point doubles line without rotation");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                Check(Lines(frame) == 1 && !frame->State().IsModified(), "undo scale");
+                frame->GetEventHandler()->ProcessEvent(redo);
+                Check(frame->State().IsModified(), "redo scale");
+                frame->GetEventHandler()->ProcessEvent(undo);
+                wxCommandEvent menu(wxEVT_MENU, scaleId);
+                frame->GetEventHandler()->ProcessEvent(move);
+                frame->GetEventHandler()->ProcessEvent(menu);
+                Check(frame->IsScaleMode() && scalePalette->GetToolState(scaleId), "scale menu updates palette");
+                Mouse(canvas, wxEVT_LEFT_DOWN, 280, 160);
+                Mouse(canvas, wxEVT_MOTION, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_UP, 420, 200);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 300, 180);
+                Mouse(canvas, wxEVT_LEFT_DOWN, 350, 180);
+                canvas->GetEventHandler()->ProcessEvent(escape);
+                Check(frame->State().SelectedPoints().empty() && !frame->State().ScaleBase() && !frame->State().IsModified(),
+                      "escape cancels scale after base point");
+            }
             const int mirrorId = frame->GetMenuBar()->FindMenuItem("Edit", "Mirror");
             wxToolBar* mirrorPalette = nullptr;
             for (auto* child : frame->GetChildren()) {

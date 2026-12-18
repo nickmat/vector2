@@ -497,6 +497,81 @@ int main() {
 
     {
         vector2::Document document;
+        document.layers[0].elements.push_back(vector2::Element{vector2::Line{{10, 0}, {20, 0}}});
+        vector2::Group group;
+        group.children.push_back(vector2::Element{vector2::CentreArc{{0, 20}, {10, 20}, {0, 30}}});
+        group.children.push_back(vector2::Element{vector2::ThreePointArc{{10, 30}, {20, 30}, {15, 35}}});
+        group.children.push_back(vector2::Element{vector2::Circle{{30, 20}, 3}});
+        group.children.push_back(vector2::Element{vector2::Polygon{{{40, 20}, {42, 20}, {42, 22}}}});
+        group.children.push_back(vector2::Element{vector2::Polyline{{{45, 20}, {46, 22}}}});
+        group.children.push_back(vector2::Element{vector2::Text{{50, 20}, "Text", "Test Font", 5, 10, 6, 1, true, false, 0.5, true}});
+        document.layers.push_back(vector2::Layer{"Top", true, {vector2::Element{group}}});
+        vector2::DrawingState scale;
+        scale.Reset(document);
+        Check(scale.ScaleTo({2, 0}) == vector2::RotateResult::NotReady && !scale.SetScaleBase({1, 0}),
+              "scale requires a selection and centre");
+        Check(scale.SelectTouch({15, 0}, 0.1) && scale.SelectTouch({10, 20}, 0.1) && scale.FinishSelection() &&
+              scale.MoveClick({0, 0}) == vector2::MoveResult::Accepted, "prepare multi-layer scale");
+        Check(!scale.SetScaleBase({0, 0}) && !scale.SetScaleBase({std::numeric_limits<double>::infinity(), 0}) &&
+              scale.SetScaleBase({10, 0}) && !scale.SetScaleBase({20, 0}), "base must be finite and distinct from centre");
+        Check(scale.ScaleTo({0, 0}) == vector2::RotateResult::InvalidGeometry &&
+              scale.ScaleTo({std::numeric_limits<double>::infinity(), 0}) == vector2::RotateResult::InvalidGeometry &&
+              scale.ScaleBase() && !scale.IsModified(), "invalid scale point retains pending operation");
+        const auto preview = scale.ScaledPreview({0, 20});
+        const auto* previewLine = preview.empty() ? nullptr : vector2::As<vector2::Line>(preview[0]);
+        Check(preview.size() == 2 && previewLine && previewLine->start.x == 20 && previewLine->start.y == 0,
+              "preview scales by distance without rotating");
+        scale.SetLayerVisible(1, false);
+        Check(scale.ScaleTo({0, 20}) == vector2::RotateResult::HiddenLayer && scale.IsModified(),
+              "scaling changes selected elements including hidden layers");
+        const auto* line = vector2::As<vector2::Line>(scale.GetDocument().layers[0].elements[0]);
+        const auto* scaled = vector2::As<vector2::Group>(scale.GetDocument().layers[1].elements[0]);
+        const auto* arc = scaled ? vector2::As<vector2::CentreArc>(scaled->children[0]) : nullptr;
+        const auto* three = scaled ? vector2::As<vector2::ThreePointArc>(scaled->children[1]) : nullptr;
+        const auto* circle = scaled ? vector2::As<vector2::Circle>(scaled->children[2]) : nullptr;
+        const auto* polygon = scaled ? vector2::As<vector2::Polygon>(scaled->children[3]) : nullptr;
+        const auto* polyline = scaled ? vector2::As<vector2::Polyline>(scaled->children[4]) : nullptr;
+        const auto* text = scaled ? vector2::As<vector2::Text>(scaled->children[5]) : nullptr;
+        Check(line && line->start.x == 20 && line->end.x == 40 && arc && vector2::Geometry(*arc) &&
+              arc->centre.y == 40 && three && three->middle.y == 70 && circle && circle->radius == 6 &&
+              polygon && polygon->points[1].x == 84 && polyline && polyline->points[1].y == 44 &&
+              text && text->position.x == 100 && text->size == 10 && text->width == 20 && text->height == 12 &&
+              text->descent == 2 && text->angle == 0.5 && text->mirrored && text->bold,
+              "scale transforms all grouped geometry and preserves text orientation");
+        wxString path = wxFileName::CreateTempFileName("vector2-scale");
+        Check(!path.empty(), "create scale SVG fixture");
+        if (!path.empty()) {
+            wxString error;
+            vector2::Document loaded;
+            Check(vector2::SaveSvg(scale.GetDocument(), path, error) && vector2::LoadSvg(path, loaded, error),
+                  "scaled geometry round-trips through SVG");
+            const auto* loadedGroup = loaded.layers.size() > 1 ? vector2::As<vector2::Group>(loaded.layers[1].elements[0]) : nullptr;
+            const auto* loadedText = loadedGroup ? vector2::As<vector2::Text>(loadedGroup->children[5]) : nullptr;
+            Check(loadedText && loadedText->size == 10 && loadedText->mirrored, "SVG retains scaled mirrored text");
+            Check(wxRemoveFile(path), "remove scale SVG fixture");
+        }
+        Check(scale.Undo() && !scale.IsModified() && scale.Redo(), "scale is one undoable edit and reports hidden layers");
+        scale.Undo();
+        scale.SetLayerVisible(1, true);
+        Check(scale.SelectTouch({15, 0}, 0.1) && scale.FinishSelection() &&
+              scale.MoveClick({0, 0}) == vector2::MoveResult::Accepted && scale.SetScaleBase({10, 0}) &&
+              scale.ScaleTo({0, 10}) == vector2::RotateResult::NoChange && !scale.IsModified(), "unit factor makes no edit");
+        Check(scale.SelectTouch({15, 0}, 0.1) && scale.FinishSelection() &&
+              scale.MoveClick({0, 0}) == vector2::MoveResult::Accepted && scale.SetScaleBase({10, 0}) &&
+              scale.ScaleTo({5, 0}) == vector2::RotateResult::Done, "scale down succeeds");
+        line = vector2::As<vector2::Line>(scale.GetDocument().layers[0].elements[0]);
+        Check(line && line->start.x == 5 && line->end.x == 10, "half scale preserves centre");
+        scale.Undo();
+        Check(scale.SelectTouch({15, 0}, 0.1) && scale.FinishSelection() &&
+              scale.MoveClick({0, 0}) == vector2::MoveResult::Accepted && scale.SetScaleBase({10, 0}) &&
+              scale.ScaleTo({1e308, 0}) == vector2::RotateResult::InvalidGeometry && !scale.IsModified(),
+              "overflowing geometry is rejected atomically");
+        scale.Cancel();
+        Check(!scale.ScaleBase() && scale.GetMoveStage() == vector2::MoveStage::BoxFirst, "cancel clears scale state");
+    }
+
+    {
+        vector2::Document document;
         document.layers[0].elements.push_back(vector2::Element{vector2::Line{{1, 2}, {4, 2}}});
         vector2::Group group;
         group.children.push_back(vector2::Element{vector2::CentreArc{{0, 0}, {10, 0}, {0, 20}}});
