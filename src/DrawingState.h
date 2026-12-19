@@ -2,6 +2,7 @@
 
 #include "Document.h"
 #include "BreakGeometry.h"
+#include "Properties.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@ enum class RotateResult { Done, HiddenLayer, NoChange, InvalidGeometry, NotReady
 enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
 enum class DeleteResult { Done, HiddenLayer, EmptySelection };
 enum class BreakResult { Done, HiddenLayer, NoIntersection, InvalidLine, InvalidGeometry, NotReady };
+enum class PropertiesResult { Done, HiddenLayer, NoChange, Invalid, NotReady };
 
 class DrawingState {
 public:
@@ -319,6 +321,43 @@ public:
         ForEachPoint(element, [&](const Point&) { ++pointIndex; });
         const auto found = std::lower_bound(selected_.begin(), selected_.end(), first);
         return found != selected_.end() && *found < pointIndex;
+    }
+
+    std::vector<PropertyItem> SelectedProperties() const {
+        std::vector<PropertyItem> items;
+        if (!selectionComplete_) return items;
+        std::size_t pointIndex = 0;
+        for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
+            const auto& current = document_.layers[layer];
+            for (std::size_t index = 0; index < current.elements.size(); ++index) {
+                const auto& element = current.elements[index];
+                if (ElementSelected(element, pointIndex)) items.push_back({layer, index, current.name, element});
+            }
+        }
+        return items;
+    }
+
+    PropertiesResult ApplyProperties(const std::vector<PropertyItem>& items) {
+        const auto selected = SelectedProperties();
+        if (selected.empty() || selected.size() != items.size()) return PropertiesResult::NotReady;
+        Edit edit{Edit::Kind::ReplaceElements};
+        for (const auto& layer : document_.layers) edit.beforeLayers.push_back(layer.elements);
+        edit.afterLayers = edit.beforeLayers;
+        bool changed = false, hidden = false;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const auto& before = selected[i];
+            const auto& after = items[i];
+            if (before.layer != after.layer || before.index != after.index ||
+                !SameStructure(before.element, after.element) || !ValidElement(after.element)) return PropertiesResult::Invalid;
+            if (SameElement(before.element, after.element)) continue;
+            changed = true;
+            hidden = hidden || !document_.layers[before.layer].visible;
+            edit.affectedLayers.push_back(before.layer);
+            edit.afterLayers[before.layer][before.index] = after.element;
+        }
+        if (!changed) return PropertiesResult::NoChange;
+        Push(std::move(edit));
+        return hidden ? PropertiesResult::HiddenLayer : PropertiesResult::Done;
     }
 
     std::vector<Point> SelectedPoints() const {

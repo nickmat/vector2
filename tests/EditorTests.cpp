@@ -1630,6 +1630,170 @@ int main(int argc, char** argv) {
         canvas->GetEventHandler()->ProcessEvent(escape);
         Check(!frame->State().PendingText() && frame->State().GetDocument().layers[0].elements.size() == 1, "escape cancels pending text");
     }
+    {
+        using namespace vector2;
+        const Text realText = *As<Text>(frame->State().GetDocument().layers[0].elements[0]);
+        const auto measure = [](Text& text) {
+            text.width = text.size * static_cast<double>(text.content.size());
+            text.height = text.size;
+            text.descent = text.size / 4;
+            return ValidText(text);
+        };
+        Text sample;
+        sample.position = {0, 0}; sample.content = "Text"; sample.family = "Arial";
+        sample.size = 10; sample.width = 40; sample.height = 10; sample.descent = 2.5;
+        const std::vector<std::pair<Element, wxString>> cases = {
+            {Element{Line{{0, 0}, {10, 0}}}, "Start X"},
+            {Element{vector2::Polyline{{{0, 0}, {10, 0}}}}, "Point 1 X"},
+            {Element{vector2::Polygon{{{0, 0}, {10, 0}, {10, 10}}}}, "Point 1 X"},
+            {Element{Circle{{0, 0}, 5}}, "Radius"},
+            {Element{CentreArc{{0, 0}, {10, 0}, {0, 10}}}, "Start X"},
+            {Element{ThreePointArc{{0, 0}, {10, 0}, {5, 5}}}, "Middle Y"},
+            {Element{sample}, "Size (drawing units)"}
+        };
+        for (const auto& test : cases) {
+            std::vector<PropertyItem> items{{0, 0, "Layer 1", test.first}};
+            wxTheApp->CallAfter([&, name = test.second] {
+                auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName(name, frame));
+                Check(field != nullptr, "tailored property field exists");
+                if (!field) return;
+                field->SetValue("7");
+                auto* dialog = dynamic_cast<wxDialog*>(wxGetTopLevelParent(field));
+                wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+                dialog->GetEventHandler()->ProcessEvent(ok);
+            });
+            Check(ShowProperties(frame, items, measure) && ValidElement(items[0].element) &&
+                  !SameElement(items[0].element, test.first), "tailored property dialog edits element");
+            if (const auto* editedText = As<Text>(items[0].element))
+                Check(editedText->size == 7 && editedText->width == 28, "text properties remeasure changed font size");
+        }
+        std::vector<PropertyItem> unchanged{{0, 0, "Layer 1", Element{sample}}};
+        wxTheApp->CallAfter([&] {
+            auto* field = wxWindow::FindWindowByName("Content", frame);
+            Check(field != nullptr, "unchanged text dialog opens");
+            if (!field) return;
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(field)->GetEventHandler()->ProcessEvent(ok);
+        });
+        Check(ShowProperties(frame, unchanged, measure) && SameElement(unchanged[0].element, Element{sample}),
+              "accepting unchanged properties preserves text metrics");
+        wxTheApp->CallAfter([&] {
+            auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("Content", frame));
+            Check(field != nullptr, "cancellable text dialog opens");
+            if (!field) return;
+            field->SetValue("Discarded");
+            dynamic_cast<wxDialog*>(wxGetTopLevelParent(field))->EndModal(wxID_CANCEL);
+        });
+        Check(!ShowProperties(frame, unchanged, measure) && SameElement(unchanged[0].element, Element{sample}),
+              "cancelling single-element properties discards edits");
+        Group inner;
+        inner.children.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        std::vector<PropertyItem> grouped{{0, 0, "Layer 1", Element{outer}}};
+        wxTheApp->CallAfter([&] {
+            auto* outerList = dynamic_cast<wxListBox*>(wxWindow::FindWindowByName("properties-list", frame));
+            Check(outerList != nullptr, "group property list exists");
+            if (!outerList) return;
+            auto* outerDialog = dynamic_cast<wxDialog*>(wxGetTopLevelParent(outerList));
+            wxTheApp->CallAfter([&] {
+                wxListBox* innerList = nullptr;
+                for (auto* child : outerDialog->GetChildren()) {
+                    if (auto* nested = dynamic_cast<wxDialog*>(child))
+                        innerList = dynamic_cast<wxListBox*>(wxWindow::FindWindowByName("properties-list", nested));
+                }
+                Check(innerList != nullptr, "nested group property list exists");
+                if (!innerList) return;
+                auto* innerDialog = dynamic_cast<wxDialog*>(wxGetTopLevelParent(innerList));
+                wxTheApp->CallAfter([&] {
+                    auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("End X", innerDialog));
+                    Check(field != nullptr, "nested line properties open");
+                    if (!field) return;
+                    field->SetValue("15");
+                    wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+                    wxGetTopLevelParent(field)->GetEventHandler()->ProcessEvent(ok);
+                });
+                wxCommandEvent open(wxEVT_LISTBOX_DCLICK, innerList->GetId());
+                innerList->GetEventHandler()->ProcessEvent(open);
+                innerDialog->EndModal(wxID_OK);
+            });
+            wxCommandEvent open(wxEVT_LISTBOX_DCLICK, outerList->GetId());
+            outerList->GetEventHandler()->ProcessEvent(open);
+            outerDialog->EndModal(wxID_OK);
+        });
+        Check(ShowProperties(frame, grouped, measure) &&
+              As<Line>(As<Group>(As<Group>(grouped[0].element)->children[0])->children[0])->end.x == 15,
+              "properties navigate and edit nested groups");
+        std::vector<PropertyItem> multiple{
+            {0, 0, "First", Element{Line{{0, 0}, {10, 0}}}},
+            {1, 0, "Second", Element{Circle{{20, 20}, 5}}}
+        };
+        wxTheApp->CallAfter([&] {
+            auto* list = dynamic_cast<wxListBox*>(wxWindow::FindWindowByName("properties-list", frame));
+            Check(list && list->GetCount() == 2 && list->GetString(1).Contains("Second"),
+                  "multiple-selection list identifies layer and element");
+            if (!list) return;
+            auto* dialog = dynamic_cast<wxDialog*>(wxGetTopLevelParent(list));
+            wxTheApp->CallAfter([&] {
+                auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("End X", dialog));
+                Check(field != nullptr, "open selected list item");
+                if (!field) return;
+                field->SetValue("17");
+                wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+                wxGetTopLevelParent(field)->GetEventHandler()->ProcessEvent(ok);
+            });
+            wxCommandEvent open(wxEVT_LISTBOX_DCLICK, list->GetId());
+            list->GetEventHandler()->ProcessEvent(open);
+            dialog->EndModal(wxID_CANCEL);
+        });
+        Check(!ShowProperties(frame, multiple, measure) && As<Line>(multiple[0].element)->end.x == 10,
+              "cancelling selection list discards accepted child edits");
+
+        Document doc;
+        doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        frame->State().Reset(doc);
+        const int propertiesId = frame->GetMenuBar()->FindMenuItem("Edit", "Properties");
+        Check(propertiesId != wxNOT_FOUND, "properties command exists");
+        wxCommandEvent propertiesMode(wxEVT_MENU, propertiesId);
+        frame->GetEventHandler()->ProcessEvent(propertiesMode);
+        Check(frame->IsPropertiesMode() && frame->State().SelectTouch({5, 0}, 0.1) && frame->State().FinishSelection(),
+              "properties mode accepts normal selection");
+        wxTheApp->CallAfter([&] {
+            auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("End X", frame));
+            Check(field != nullptr, "confirmation opens properties dialog");
+            if (!field) return;
+            field->SetValue("20");
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(field)->GetEventHandler()->ProcessEvent(ok);
+        });
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Check(As<Line>(frame->State().GetDocument().layers[0].elements[0])->end.x == 20 && frame->State().CanUndo(),
+              "confirmation commits properties as an undoable edit");
+        frame->State().Undo();
+        Check(As<Line>(frame->State().GetDocument().layers[0].elements[0])->end.x == 10,
+              "undo restores property edit from canvas");
+        Document textDoc;
+        textDoc.layers[0].elements.push_back(Element{realText});
+        frame->State().Reset(textDoc);
+        const Point interior = TextPoint(realText, realText.width / 2, realText.descent - realText.height / 2);
+        Check(frame->State().SelectTouch(interior, 0.1) && frame->State().FinishSelection(),
+              "select text for properties");
+        wxTheApp->CallAfter([&] {
+            auto* field = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("Content", frame));
+            Check(field != nullptr, "text properties expose content");
+            if (!field) return;
+            field->SetValue("A much longer text string");
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(field)->GetEventHandler()->ProcessEvent(ok);
+        });
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* changedText = As<Text>(frame->State().GetDocument().layers[0].elements[0]);
+        Check(changedText && changedText->content == "A much longer text string" && changedText->width > realText.width &&
+              ValidText(*changedText), "editor remeasures text using the real graphics context");
+        frame->State().Undo();
+        Check(SameElement(frame->State().GetDocument().layers[0].elements[0], textDoc.layers[0].elements[0]),
+              "undo restores text and its original metrics");
+    }
     frame->State().Reset();
     frame->Destroy();
     wxTheApp->Yield();

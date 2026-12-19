@@ -32,6 +32,56 @@ int main() {
         return 1;
     }
 
+    {
+        using namespace vector2;
+        Document doc;
+        doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Group inner;
+        inner.children.push_back(Element{Circle{{20, 20}, 5}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        outer.children.push_back(Element{Line{{30, 30}, {40, 30}}});
+        doc.layers.push_back(Layer{"Top", true, {Element{outer}}});
+        DrawingState properties;
+        properties.Reset(doc);
+        Check(properties.SelectedProperties().empty() && properties.ApplyProperties({}) == PropertiesResult::NotReady,
+              "properties require completed selection");
+        Check(properties.SelectTouch({5, 0}, 0.1) && properties.SelectTouch({25, 20}, 0.1) && properties.FinishSelection(),
+              "select line and nested group for properties");
+        auto items = properties.SelectedProperties();
+        Check(items.size() == 2 && items[1].layerName == "Top", "property list includes selected layer context");
+        Check(properties.ApplyProperties(items) == PropertiesResult::NoChange && !properties.CanUndo(),
+              "unchanged properties create no undo entry");
+        auto invalid = items;
+        std::get<Line>(invalid[0].element.shape).start.x = std::numeric_limits<double>::infinity();
+        Check(properties.ApplyProperties(invalid) == PropertiesResult::Invalid && !properties.IsModified(),
+              "invalid property edit is atomic");
+        invalid = items;
+        invalid[0].element = Element{Circle{{0, 0}, 5}};
+        Check(properties.ApplyProperties(invalid) == PropertiesResult::Invalid && !properties.IsModified(),
+              "property edits cannot replace element types");
+        std::get<Line>(items[0].element.shape).end.x = 12;
+        auto& changedOuter = std::get<Group>(items[1].element.shape);
+        auto& changedInner = std::get<Group>(changedOuter.children[0].shape);
+        std::get<Circle>(changedInner.children[0].shape).radius = 7;
+        properties.SetLayerVisible(1, false);
+        Check(properties.ApplyProperties(items) == PropertiesResult::HiddenLayer && properties.IsModified(),
+              "property edits apply atomically to hidden-after-selection nested objects");
+        const auto& edited = properties.GetDocument();
+        Check(As<Line>(edited.layers[0].elements[0])->end.x == 12 &&
+              As<Circle>(As<Group>(As<Group>(edited.layers[1].elements[0])->children[0])->children[0])->radius == 7,
+              "property edits preserve layers and nested structure");
+        wxString path = wxFileName::CreateTempFileName("vector2-properties"), error;
+        Document loaded;
+        Check(!path.empty() && SaveSvg(edited, path, error) && LoadSvg(path, loaded, error) &&
+              SameElement(loaded.layers[1].elements[0], edited.layers[1].elements[0]), "edited nested properties round-trip SVG");
+        if (!path.empty()) wxRemoveFile(path);
+        Check(properties.Undo() && !properties.IsModified() && SameElement(properties.GetDocument().layers[0].elements[0], doc.layers[0].elements[0]) &&
+              SameElement(properties.GetDocument().layers[1].elements[0], doc.layers[1].elements[0]), "undo restores all properties");
+        Check(properties.Redo() && As<Line>(properties.GetDocument().layers[0].elements[0])->end.x == 12,
+              "redo reapplies all properties");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");

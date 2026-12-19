@@ -62,11 +62,12 @@ public:
     bool IsGroupMode() const { return mode_ == Mode::Group; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
     bool IsDeleteMode() const { return mode_ == Mode::Delete; }
-    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsStretchMode() || IsBreakMode() || IsMirrorMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode(); }
+    bool IsPropertiesMode() const { return mode_ == Mode::Properties; }
+    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsStretchMode() || IsBreakMode() || IsMirrorMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode() || IsPropertiesMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete, Properties };
     void SetMode(Mode mode);
     void ChooseTextFont();
     bool ConfirmDiscard();

@@ -55,14 +55,15 @@ enum {
     ID_LayerDelete,
     ID_LayerUp,
     ID_LayerDown,
-    ID_LayerShowAll
+    ID_LayerShowAll,
+    ID_Properties
 };
 constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
 constexpr int ScrollRange = 100000;
 constexpr int ScrollStep = 40;
 
-enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete };
+enum class ToolIcon { Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete, Properties };
 
 wxBitmap MakeToolIcon(ToolIcon icon, int size) {
     const wxColour background(255, 0, 255);
@@ -161,6 +162,16 @@ wxBitmap MakeToolIcon(ToolIcon icon, int size) {
             dc.SetBrush(*wxTRANSPARENT_BRUSH);
             dc.DrawRectangle(m, m, hi - m - dot, hi - m - dot);
             dc.DrawRectangle(m + dot, m + dot, hi - m - dot, hi - m - dot);
+            dc.SelectObject(wxNullBitmap);
+            bitmap.SetMask(new wxMask(bitmap, background));
+            return bitmap;
+        }
+        if (icon == ToolIcon::Properties) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.DrawRectangle(m, m, hi - m, hi - m);
+            dc.DrawLine(m + dot, m + dot, hi - dot, m + dot);
+            dc.DrawLine(m + dot, size / 2, hi - dot, size / 2);
+            dc.DrawLine(m + dot, hi - dot, hi - dot, hi - dot);
             dc.SelectObject(wxNullBitmap);
             bitmap.SetMask(new wxMask(bitmap, background));
             return bitmap;
@@ -499,6 +510,7 @@ MainFrame::MainFrame()
     edit->AppendCheckItem(ID_Group, "&Group\tG");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
     edit->AppendCheckItem(ID_Delete, "&Delete\tD");
+    edit->AppendCheckItem(ID_Properties, "&Properties\tCtrl+I");
     auto* draw = new wxMenu;
     draw->AppendCheckItem(ID_Line, "&Line\tL");
     draw->AppendCheckItem(ID_Polyline, "&Polyline\tP");
@@ -595,6 +607,8 @@ MainFrame::MainFrame()
         wxNullBitmap, "Ungroup (Shift+G): select groups, then click to release them");
     editPalette_->AddCheckTool(ID_Delete, "Delete", MakeToolIcon(ToolIcon::Delete, iconSize),
         wxNullBitmap, "Delete (D): select objects, then click to delete them");
+    editPalette_->AddCheckTool(ID_Properties, "Properties", MakeToolIcon(ToolIcon::Properties, iconSize),
+        wxNullBitmap, "Properties (Ctrl+I): select objects, then click to inspect or edit them");
     editPalette_->Realize();
 
     auto* root = new wxBoxSizer(wxVERTICAL);
@@ -655,6 +669,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Delete); }, ID_Delete);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Properties); }, ID_Properties);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::View); }, ID_ViewMode);
     Bind(wxEVT_MENU, &MainFrame::OnSnap, this, ID_Snap);
     Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
@@ -697,6 +712,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Properties); }, ID_Properties);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
     textFont_ = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
     textFont_.SetPointSize(12);
@@ -838,6 +854,7 @@ void MainFrame::SetMode(Mode mode) {
     editPalette_->ToggleTool(ID_Group, mode_ == Mode::Group);
     editPalette_->ToggleTool(ID_Ungroup, mode_ == Mode::Ungroup);
     editPalette_->ToggleTool(ID_Delete, mode_ == Mode::Delete);
+    editPalette_->ToggleTool(ID_Properties, mode_ == Mode::Properties);
     canvas_->SetCursor(wxCursor(IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     canvas_->SetFocus();
     canvas_->UpdateScrollbars();
@@ -862,7 +879,8 @@ void MainFrame::UpdateInformation() {
             {ID_Text, "&Text\tT"}, {ID_Move, "&Move\tM"}, {ID_Copy, "&Copy\tShift+C"}, {ID_Rotate, "&Rotate\tR"},
             {ID_Scale, "&Scale\tS"}, {ID_Stretch, "S&tretch\tShift+S"}, {ID_Break, "Brea&k\tShift+B"},
             {ID_Mirror, "Mi&rror\tShift+M"}, {ID_Group, "&Group\tG"},
-            {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"}, {ID_ViewMode, "&View mode\tV"}};
+            {ID_Ungroup, "&Ungroup\tShift+G"}, {ID_Delete, "&Delete\tD"},
+            {ID_Properties, "&Properties\tCtrl+I"}, {ID_ViewMode, "&View mode\tV"}};
         for (const auto& entry : labels) {
             wxString label(entry.second);
             if (textEntryActive) label = label.BeforeFirst('\t');
@@ -872,6 +890,10 @@ void MainFrame::UpdateInformation() {
     }
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
         ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
+        : IsPropertiesMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Properties: click to inspect the selection. Esc cancels."
+                : "Properties: click objects; double-click to finish, or use a box. Esc cancels.")
         : IsDeleteMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Delete: click to delete the selected objects. Esc cancels."
@@ -1221,7 +1243,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
     vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode() || frame_->IsCopyMode(),
-                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode() || frame_->IsBreakMode(), candidate_,
+                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode() || frame_->IsBreakMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode(), frame_->IsMirrorMode(), frame_->IsScaleMode(), frame_->IsStretchMode());
     if ((frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsBreakMode()) && frame_->State().MoveFrom() && candidate_)
         vector2::DrawRotationGuide(*gc, *frame_->State().MoveFrom(), *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
@@ -1331,9 +1353,23 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     UpdateCandidate(event.GetPosition());
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
-        if ((frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode()) &&
+        if ((frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode()) &&
             frame_->State().GetMoveStage() == vector2::MoveStage::From) {
-            if (frame_->IsDeleteMode()) {
+            if (frame_->IsPropertiesMode()) {
+                auto items = frame_->State().SelectedProperties();
+                if (vector2::ShowProperties(frame_, items, MeasureText)) {
+                    switch (frame_->State().ApplyProperties(items)) {
+                    case vector2::PropertiesResult::Done: frame_->SetNotice("Properties updated."); break;
+                    case vector2::PropertiesResult::HiddenLayer: frame_->SetNotice("Properties updated, including objects on a hidden layer."); break;
+                    case vector2::PropertiesResult::NoChange: frame_->SetNotice("No properties changed."); break;
+                    case vector2::PropertiesResult::Invalid: frame_->SetNotice("Cannot apply invalid properties."); break;
+                    case vector2::PropertiesResult::NotReady: frame_->SetNotice("No selection available for properties."); break;
+                    }
+                } else {
+                    frame_->SetNotice("Properties cancelled.");
+                }
+                frame_->State().Cancel();
+            } else if (frame_->IsDeleteMode()) {
                 switch (frame_->State().DeleteSelection()) {
                 case vector2::DeleteResult::Done:
                     frame_->SetNotice("Selection deleted. Select more objects or switch tools."); break;
