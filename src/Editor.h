@@ -13,6 +13,7 @@ class wxCheckListBox;
 
 namespace vector2 {
 enum class JumpKind { Absolute, CurrentXY, CurrentPolar, LastXY, LastPolar };
+enum class NearestKind;
 std::unique_ptr<wxMenu> CreateJumpMenu(bool hasCurrent, bool hasLast);
 std::optional<Point> CalculateJump(JumpKind kind, double first, double second,
                                    const std::optional<Point>& current, const std::optional<Point>& last);
@@ -147,7 +148,7 @@ private:
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
     void SetJumpPoint(vector2::Point point);
-    void JumpNearestEndpoint();
+    void JumpNearest(vector2::NearestKind kind);
     double TouchTolerance() const;
     bool SelectTouch(wxPoint position);
     void HandleSelectionResult(vector2::MoveResult result);

@@ -65,6 +65,7 @@ enum {
     ID_JumpLastXY,
     ID_JumpLastPolar,
     ID_JumpNearestEndpoint,
+    ID_JumpNearestMidpoint,
     ID_JumpArea
 };
 constexpr double MinZoom = 0.001;
@@ -1231,7 +1232,8 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::CurrentPolar); }, ID_JumpCurrentPolar);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastXY); }, ID_JumpLastXY);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastPolar); }, ID_JumpLastPolar);
-    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearestEndpoint(); }, ID_JumpNearestEndpoint);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Endpoint); }, ID_JumpNearestEndpoint);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Midpoint); }, ID_JumpNearestMidpoint);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1307,7 +1309,9 @@ std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
     menu->AppendSubMenu(jump, "Jump to");
     auto* nearest = new wxMenu;
     nearest->Append(ID_JumpNearestEndpoint, "End point");
+    nearest->Append(ID_JumpNearestMidpoint, "Mid point");
     nearest->Enable(ID_JumpNearestEndpoint, hasCurrent);
+    nearest->Enable(ID_JumpNearestMidpoint, hasCurrent);
     menu->AppendSubMenu(nearest, "Jump nearest");
     return menu;
 }
@@ -1377,7 +1381,7 @@ void DrawingCanvas::Jump(vector2::JumpKind kind) {
     SetJumpPoint(*target);
 }
 
-void DrawingCanvas::JumpNearestEndpoint() {
+void DrawingCanvas::JumpNearest(vector2::NearestKind kind) {
     if (!candidate_) {
         frame_->SetNotice("No current point is available for this jump.");
         return;
@@ -1388,9 +1392,10 @@ void DrawingCanvas::JumpNearestEndpoint() {
         frame_->SetNotice("The jump area is outside the supported range at this drawing scale.");
         return;
     }
-    const auto target = vector2::NearestEndpoint(document, *candidate_, width);
+    const auto target = vector2::NearestPoint(document, *candidate_, width, kind);
     if (!target) {
-        frame_->SetNotice("No endpoint found in the jump area.");
+        frame_->SetNotice(kind == vector2::NearestKind::Endpoint
+            ? "No endpoint found in the jump area." : "No midpoint found in the jump area.");
         return;
     }
     SetJumpPoint(*target);

@@ -127,6 +127,46 @@ int main() {
               "nearest ranks small distances in a very large area");
     }
 
+    {
+        using namespace vector2;
+        const auto midpoint = [](const Document& doc, Point current, double width) {
+            return NearestPoint(doc, current, width, NearestKind::Midpoint);
+        };
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document doc;
+        doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 10}}});
+        Check(close(midpoint(doc, {0, 0}, 10), 5, 5), "midpoint search includes square corners");
+        Check(!midpoint(doc, {0, 0}, 9.99), "midpoint search excludes points outside square");
+        doc.layers[0].elements.push_back(Element{vector2::Polyline{{{-4, 0}, {0, 0}, {0, 6}}}});
+        Check(close(midpoint(doc, {-2, 0}, 1), -2, 0) && close(midpoint(doc, {0, 3}, 1), 0, 3),
+              "midpoints include each polyline segment");
+        Check(!midpoint(doc, {-2, 3}, 1), "open polyline has no closing edge");
+        doc.layers[0].elements.push_back(Element{vector2::Polygon{{{20, 0}, {30, 0}, {30, 10}}}});
+        Check(close(midpoint(doc, {25, 5}, 1), 25, 5), "polygon closing edge has a midpoint");
+        Group inner;
+        inner.children.push_back(Element{Line{{-1, 0}, {1, 0}}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        doc.layers.push_back(Layer{"visible", true, {Element{outer}}});
+        doc.layers.push_back(Layer{"hidden", false, {Element{Line{{-0.1, 0.1}, {0.1, 0.1}}}}});
+        Check(close(midpoint(doc, {0, 0.1}, 10), 0, 0), "nearest midpoint searches groups and ignores hidden layers");
+        Document curves;
+        curves.layers[0].elements.push_back(Element{CentreArc{{0, 0}, {10, 0}, {0, 10}}});
+        curves.layers[0].elements.push_back(Element{ThreePointArc{{20, 0}, {30, 0}, {25, 0}}});
+        curves.layers[0].elements.push_back(Element{Circle{{40, 0}, 5}});
+        Check(!midpoint(curves, {5, 5}, 2) && !midpoint(curves, {25, 0}, 2) && !midpoint(curves, {40, 0}, 2),
+              "curves and straight three-point arcs do not provide line midpoints");
+        Check(!midpoint(doc, {0, 0}, 0) && !midpoint(doc, {std::numeric_limits<double>::infinity(), 0}, 10),
+              "midpoint search rejects invalid inputs");
+        const double max = std::numeric_limits<double>::max();
+        Document extreme;
+        extreme.layers[0].elements.push_back(Element{Line{{max, max}, {max, max}}});
+        const auto p = midpoint(extreme, {max, max}, 10);
+        Check(p && p->x == max && p->y == max, "midpoint avoids overflow for large coordinates");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");
