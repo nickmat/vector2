@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
 
 class TestApp : public wxApp {
@@ -187,6 +188,37 @@ wxImage RenderDrawingCursor() {
 int main(int argc, char** argv) {
     if (!wxEntryStart(argc, argv)) return 1;
     if (!wxTheApp->CallOnInit()) { wxEntryCleanup(); return 1; }
+    {
+        using vector2::FormatCoordinates;
+        using vector2::Point;
+        const wxString degree = wxString::FromUTF8("\xc2\xb0");
+        auto readout = FormatCoordinates({}, {});
+        Check(readout.current == "--" && readout.last == "--" && readout.relative == "--" && readout.polar == "--",
+              "coordinate readout handles absent points");
+        readout = FormatCoordinates(Point{3, 4}, {});
+        Check(readout.current == "3.00, 4.00 mm" && readout.last == "--" && readout.relative == "--",
+              "current is absolute even before a last point exists");
+        readout = FormatCoordinates({}, Point{3, 4});
+        Check(readout.current == "--" && readout.last == "3.00, 4.00 mm" && readout.relative == "--" && readout.polar == "--",
+              "last remains available when the current point is absent");
+        readout = FormatCoordinates(Point{3, 4}, Point{3, 4});
+        Check(readout.relative == "0.00, 0.00 mm" && readout.polar == "0.00 mm, --", "coincident points have undefined angle");
+        const Point points[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-1, 1}, {-1, -1}, {1, -1}};
+        const char* angles[] = {"0.00", "90.00", "180.00", "270.00", "45.00", "135.00", "225.00", "315.00"};
+        for (int i = 0; i < 8; ++i) {
+            readout = FormatCoordinates(points[i], Point{0, 0});
+            Check(readout.polar.EndsWith(wxString(angles[i]) + degree), "polar angle is clockwise from east in each octant");
+        }
+        readout = FormatCoordinates(Point{-2, 8}, Point{1, 4});
+        Check(readout.relative == "-3.00, 4.00 mm" && readout.polar.StartsWith("5.00 mm, "),
+              "relative and polar coordinates use current minus last");
+        readout = FormatCoordinates(Point{1, -0.000001}, Point{0, 0});
+        Check(readout.polar.EndsWith("0.00" + degree) && !readout.relative.Contains("-0.00"),
+              "rounded angle wraps at 360 and negative zero is suppressed");
+        const double maximum = std::numeric_limits<double>::max();
+        readout = FormatCoordinates(Point{maximum, 0}, Point{-maximum, 0});
+        Check(readout.relative == "--" && readout.polar == "--", "overflowing displacement is unavailable");
+    }
     Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 2) == 10, "visible spacing matches snap spacing");
     Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 0.001) == 15.625, "dense grid thins by powers of five");
     Check(vector2::GridScreenSpacing(vector2::GridMode::Visible, 1, 6) == 25, "larger dots do not overlap at high DPI");
@@ -453,21 +485,111 @@ int main(int argc, char** argv) {
         }
         canvas->FitPage();
         Check(frame->IsViewMode() && !frame->IsPolylineMode(), "application starts in view mode");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        const auto firstMeasurement = canvas->Candidate();
         Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
         Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
-        Check(!frame->State().PendingPoint() && Lines(frame) == 0, "initial click in view mode does not draw");
+        Check(firstMeasurement && frame->State().LastPoint() &&
+              frame->State().LastPoint()->x == firstMeasurement->x && frame->State().LastPoint()->y == firstMeasurement->y &&
+              !frame->State().PendingPoint() && Lines(frame) == 0 && !frame->State().IsModified() && !frame->State().CanUndo(),
+              "view click sets snapped last point without modifying drawing or undo history");
+        Mouse(canvas, wxEVT_MOTION, 500, 300);
+        const auto measurementReadout = vector2::FormatCoordinates(canvas->Candidate(), frame->State().LastPoint());
+        auto* viewRelativeX = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("relative-x", frame));
+        auto* viewPolar = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("polar-coordinates", frame));
+        Check(viewRelativeX && viewPolar && viewRelativeX->GetLabel() == "X: " + measurementReadout.relativeX &&
+              viewPolar->GetLabel().EndsWith(measurementReadout.polar) && measurementReadout.relative != "--",
+              "view mouse motion updates relative and polar measurements");
+        const auto savedLast = frame->State().LastPoint();
+        wxCommandEvent snapOff(wxEVT_MENU, viewMenu->FindItem("Grid and endpoint snap"));
+        snapOff.SetInt(0);
+        frame->GetEventHandler()->ProcessEvent(snapOff);
+        Mouse(canvas, wxEVT_MOTION, 300, 200);
+        const auto beforePan = canvas->Candidate();
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_MOTION, 340, 220);
+        Mouse(canvas, wxEVT_LEFT_UP, 340, 220);
+        Mouse(canvas, wxEVT_MOTION, 300, 200);
+        Check(beforePan && canvas->Candidate() && std::abs(canvas->Candidate()->x - beforePan->x) > 1 &&
+              savedLast && frame->State().LastPoint() && frame->State().LastPoint()->x == savedLast->x &&
+              frame->State().LastPoint()->y == savedLast->y, "view left drag pans without changing measurement origin");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_MOTION, 340, 220);
+        Mouse(canvas, wxEVT_MOTION, 300, 200);
+        Mouse(canvas, wxEVT_LEFT_UP, 300, 200);
+        Check(savedLast && frame->State().LastPoint() && frame->State().LastPoint()->x == savedLast->x &&
+              frame->State().LastPoint()->y == savedLast->y, "dragging back to the start does not become a measurement click");
+        Mouse(canvas, wxEVT_MIDDLE_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_MOTION, 330, 210);
+        Mouse(canvas, wxEVT_MIDDLE_UP, 330, 210);
+        Check(savedLast && frame->State().LastPoint() && frame->State().LastPoint()->x == savedLast->x &&
+              frame->State().LastPoint()->y == savedLast->y, "middle pan does not change the last point");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        const auto unsnapped = canvas->Candidate();
+        Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_UP, 400, 250);
+        Check(unsnapped && frame->State().LastPoint() && frame->State().LastPoint()->x == unsnapped->x &&
+              frame->State().LastPoint()->y == unsnapped->y && !frame->State().IsModified(),
+              "view click honours disabled snap and does not modify the document");
+        const auto beforeCancel = frame->State().LastPoint();
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
+        wxKeyEvent cancelMeasure(wxEVT_KEY_DOWN);
+        cancelMeasure.m_keyCode = WXK_ESCAPE;
+        canvas->GetEventHandler()->ProcessEvent(cancelMeasure);
+        Mouse(canvas, wxEVT_LEFT_UP, 450, 250);
+        Check(beforeCancel && frame->State().LastPoint() && frame->State().LastPoint()->x == beforeCancel->x &&
+              frame->State().LastPoint()->y == beforeCancel->y, "escape cancels a pending view click");
+        vector2::Document snapDocument;
+        if (unsnapped) snapDocument.layers[0].elements.push_back(vector2::Element{vector2::Line{*unsnapped, {unsnapped->x + 20, unsnapped->y}}});
+        frame->State().Reset(snapDocument);
+        snapOff.SetInt(1);
+        frame->GetEventHandler()->ProcessEvent(snapOff);
+        Mouse(canvas, wxEVT_MOTION, 402, 251);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 402, 251);
+        Mouse(canvas, wxEVT_LEFT_UP, 402, 251);
+        Check(unsnapped && frame->State().LastPoint() && frame->State().LastPoint()->x == unsnapped->x &&
+              frame->State().LastPoint()->y == unsnapped->y, "view measurement snaps to existing geometry endpoint");
+        const auto endpoint = frame->State().LastPoint();
+        canvas->ZoomAtCentre(1.25);
+        Check(endpoint && frame->State().LastPoint() && frame->State().LastPoint()->x == endpoint->x &&
+              frame->State().LastPoint()->y == endpoint->y, "zoom preserves the view measurement point");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 450, 250);
         wxCommandEvent startLine(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Draw", "Line"));
         frame->GetEventHandler()->ProcessEvent(startLine);
+        Mouse(canvas, wxEVT_LEFT_UP, 450, 250);
+        Check(endpoint && frame->State().LastPoint() && frame->State().LastPoint()->x == endpoint->x &&
+              frame->State().LastPoint()->y == endpoint->y && !frame->State().PendingPoint(),
+              "switching tools cancels a pending measurement click");
+        frame->State().Reset();
+        canvas->FitPage();
         Check(!frame->IsViewMode(), "line mode can be selected");
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate().has_value(), "mouse position produces candidate");
+        auto* currentX = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("current-x", frame));
+        auto* currentY = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("current-y", frame));
+        auto* relativeX = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("relative-x", frame));
+        auto* relativeY = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("relative-y", frame));
+        auto* lastLabel = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("last-coordinates", frame));
+        auto* polarLabel = dynamic_cast<wxStaticText*>(wxWindow::FindWindowByName("polar-coordinates", frame));
+        const auto initialReadout = vector2::FormatCoordinates(canvas->Candidate(), frame->State().LastPoint());
+        Check(currentX && currentY && relativeX && relativeY && lastLabel && polarLabel && currentX->GetSize().y > 0 &&
+              currentX->GetLabel() == "X: " + initialReadout.currentX && currentY->GetLabel() == "Y: " + initialReadout.currentY &&
+              lastLabel->GetLabel().EndsWith("--"), "visible coordinate fields distinguish current and unavailable last point");
+        Check(currentX && currentY && relativeX && relativeY && currentX->GetPosition().x == relativeX->GetPosition().x &&
+              currentY->GetPosition().x == relativeY->GetPosition().x && currentX->GetSize().x == relativeX->GetSize().x &&
+              currentY->GetSize().x == relativeY->GetSize().x && currentX->GetPosition().y < relativeX->GetPosition().y,
+              "current and relative X and Y fields occupy vertically aligned columns");
         Mouse(canvas, wxEVT_LEAVE_WINDOW, 400, 250);
-        Check(!canvas->Candidate(), "drawing cursor disappears when the pointer leaves");
+        Check(!canvas->Candidate() && currentX && currentY && currentX->GetLabel() == "X: --" && currentY->GetLabel() == "Y: --", "drawing cursor and current readout disappear when the pointer leaves");
         Mouse(canvas, wxEVT_MOTION, 400, 250);
         Check(canvas->Candidate().has_value(), "drawing cursor returns when the pointer moves over the canvas");
         Mouse(canvas, wxEVT_LEFT_DOWN, 400, 250);
         Check(frame->State().PendingPoint().has_value(), "first click begins line");
         Mouse(canvas, wxEVT_MOTION, 500, 300);
+        const auto movedReadout = vector2::FormatCoordinates(canvas->Candidate(), frame->State().LastPoint());
+        Check(lastLabel && relativeX && relativeY && polarLabel && lastLabel->GetLabel().EndsWith(movedReadout.last) &&
+              relativeX->GetLabel() == "X: " + movedReadout.relativeX && relativeY->GetLabel() == "Y: " + movedReadout.relativeY &&
+              polarLabel->GetLabel().EndsWith(movedReadout.polar), "last, relative and polar readouts update after confirming a point and moving");
         Mouse(canvas, wxEVT_LEFT_DOWN, 500, 300);
         Check(Lines(frame) == 1, "second click commits line");
         Check(!frame->State().PendingPoint() && frame->State().LastPoint(), "last point retained after commit");

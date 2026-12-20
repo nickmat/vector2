@@ -26,6 +26,11 @@ class DrawingState {
 public:
     const Document& GetDocument() const { return document_; }
     const std::optional<Point>& LastPoint() const { return lastPoint_; }
+    bool SetLastPoint(Point point) {
+        if (!FinitePoint(point)) return false;
+        lastPoint_ = point;
+        return true;
+    }
     const std::optional<Point>& PendingPoint() const { return pendingPoint_; }
     const std::optional<Point>& PendingArcSecond() const { return pendingArcSecond_; }
     const std::vector<Point>& PendingPolyline() const { return pendingPolyline_; }

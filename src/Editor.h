@@ -11,6 +11,17 @@ class wxToolBar;
 class wxCheckListBox;
 
 namespace vector2 {
+struct CoordinateReadout {
+    wxString current;
+    wxString last;
+    wxString relative;
+    wxString polar;
+    wxString currentX;
+    wxString currentY;
+    wxString relativeX;
+    wxString relativeY;
+};
+CoordinateReadout FormatCoordinates(const std::optional<Point>& current, const std::optional<Point>& last);
 void DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize);
 void DrawRotationGuide(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
 void DrawCirclePreview(wxGraphicsContext& gc, Point centre, Point candidate, double offsetX, double offsetY, double scale);
@@ -94,6 +105,12 @@ private:
     wxString notice_;
     wxStaticText* instruction_ = nullptr;
     wxStaticText* details_ = nullptr;
+    wxStaticText* currentX_ = nullptr;
+    wxStaticText* currentY_ = nullptr;
+    wxStaticText* lastCoordinates_ = nullptr;
+    wxStaticText* relativeX_ = nullptr;
+    wxStaticText* relativeY_ = nullptr;
+    wxStaticText* polarCoordinates_ = nullptr;
     wxString path_;
     wxFont textFont_;
     bool textEntryActive_ = false;
@@ -110,6 +127,7 @@ public:
     void ZoomAtCentre(double factor);
     void ResetInteraction();
     void StopSelectionDrag();
+    void StopPan();
     void RefreshCandidate();
     void UpdateScrollbars();
     const std::optional<vector2::Point>& Candidate() const { return candidate_; }
@@ -153,6 +171,8 @@ private:
     double offsetY_ = 40;
     bool panning_ = false;
     bool panWithLeft_ = false;
+    bool panDragged_ = false;
+    wxPoint panStart_;
     bool selectionPress_ = false;
     bool selectionDragged_ = false;
     std::optional<vector2::DrawingState::SelectionCheckpoint> selectionBeforeBoxClick_;

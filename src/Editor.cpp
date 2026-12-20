@@ -281,6 +281,35 @@ void vector2::DrawRotationGuide(wxGraphicsContext& gc, Point centre, Point candi
                   offsetX + candidate.x * scale, offsetY + candidate.y * scale);
 }
 
+vector2::CoordinateReadout vector2::FormatCoordinates(const std::optional<Point>& current, const std::optional<Point>& last) {
+    const auto number = [](double value) { return wxString::Format("%.2f", std::abs(value) < 0.005 ? 0.0 : value); };
+    const auto point = [&](const std::optional<Point>& value) -> wxString {
+        return value && FinitePoint(*value) ? number(value->x) + ", " + number(value->y) + " mm" : wxString("--");
+    };
+    CoordinateReadout result{point(current), point(last), "--", "--", "--", "--", "--", "--"};
+    if (current && FinitePoint(*current)) {
+        result.currentX = number(current->x);
+        result.currentY = number(current->y);
+    }
+    if (!current || !last || !FinitePoint(*current) || !FinitePoint(*last)) return result;
+    const double dx = current->x - last->x, dy = current->y - last->y;
+    if (!std::isfinite(dx) || !std::isfinite(dy)) return result;
+    result.relativeX = number(dx);
+    result.relativeY = number(dy);
+    result.relative = result.relativeX + ", " + result.relativeY + " mm";
+    const double distance = std::hypot(dx, dy);
+    if (!std::isfinite(distance)) return result;
+    if (distance == 0) {
+        result.polar = "0.00 mm, --";
+    } else {
+        double angle = std::atan2(dy, dx) * 180.0 / ArcPi;
+        if (angle < 0) angle += 360;
+        angle = std::fmod(std::round(angle * 100) / 100, 360.0);
+        result.polar = number(distance) + " mm, " + number(angle) + wxString::FromUTF8("\xc2\xb0");
+    }
+    return result;
+}
+
 void vector2::DrawDrawingCursor(wxGraphicsContext& gc, double x, double y, int halfSize) {
     auto draw = [&] {
         gc.StrokeLine(x - halfSize, y - halfSize, x + halfSize, y + halfSize);
@@ -562,7 +591,7 @@ MainFrame::MainFrame()
     palette_ = new wxToolBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
         wxTB_VERTICAL | wxTB_FLAT);
     palette_->AddCheckTool(ID_ViewMode, "View", wxArtProvider::GetBitmap(wxART_FIND, wxART_TOOLBAR),
-        wxNullBitmap, "View mode (V): drag to pan");
+        wxNullBitmap, "View mode (V): click to measure, drag to pan");
     palette_->AddSeparator();
     palette_->AddCheckTool(ID_Line, "Line", MakeToolIcon(ToolIcon::Line, iconSize),
         wxNullBitmap, "Line (L)");
@@ -636,7 +665,37 @@ MainFrame::MainFrame()
     auto* infoSizer = new wxBoxSizer(wxVERTICAL);
     instruction_ = new wxStaticText(info, wxID_ANY, "");
     details_ = new wxStaticText(info, wxID_ANY, "");
+    auto* coordinates = new wxBoxSizer(wxHORIZONTAL);
+    auto* xy = new wxFlexGridSizer(2, 3, 0, FromDIP(8));
+    xy->AddGrowableCol(1, 1);
+    xy->AddGrowableCol(2, 1);
+    const auto value = [&](const wxString& name) {
+        auto* label = new wxStaticText(info, wxID_ANY, "X: --", wxDefaultPosition, FromDIP(wxSize(80, -1)),
+                                       wxALIGN_RIGHT | wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END);
+        label->SetName(name);
+        return label;
+    };
+    currentX_ = value("current-x");
+    currentY_ = value("current-y");
+    relativeX_ = value("relative-x");
+    relativeY_ = value("relative-y");
+    xy->Add(new wxStaticText(info, wxID_ANY, "Current (absolute, mm):"), 0, wxALIGN_CENTER_VERTICAL);
+    xy->Add(currentX_, 0, wxEXPAND);
+    xy->Add(currentY_, 0, wxEXPAND);
+    xy->Add(new wxStaticText(info, wxID_ANY, "Relative (mm):"), 0, wxALIGN_CENTER_VERTICAL);
+    xy->Add(relativeX_, 0, wxEXPAND);
+    xy->Add(relativeY_, 0, wxEXPAND);
+    auto* other = new wxBoxSizer(wxVERTICAL);
+    lastCoordinates_ = new wxStaticText(info, wxID_ANY, "Last (absolute X, Y): --", wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END);
+    polarCoordinates_ = new wxStaticText(info, wxID_ANY, "Polar (distance, angle): --", wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END);
+    lastCoordinates_->SetName("last-coordinates");
+    polarCoordinates_->SetName("polar-coordinates");
+    other->Add(lastCoordinates_, 0, wxEXPAND);
+    other->Add(polarCoordinates_, 0, wxEXPAND);
+    coordinates->Add(xy, 1, wxEXPAND | wxRIGHT, FromDIP(10));
+    coordinates->Add(other, 1, wxEXPAND);
     infoSizer->Add(instruction_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 5);
+    infoSizer->Add(coordinates, 0, wxEXPAND | wxLEFT | wxRIGHT, 5);
     infoSizer->Add(details_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 5);
     info->SetSizer(infoSizer);
     root->Add(info, 0, wxEXPAND);
@@ -830,6 +889,7 @@ void MainFrame::OnLayerMove(bool up) {
 void MainFrame::SetMode(Mode mode) {
     if (mode_ != mode) {
         canvas_->StopSelectionDrag();
+        canvas_->StopPan();
         state_.Cancel();
         notice_.clear();
         mode_ = mode;
@@ -889,7 +949,7 @@ void MainFrame::UpdateInformation() {
         textEntryActive_ = textEntryActive;
     }
     instruction_->SetLabel(!notice_.empty() ? notice_ : IsViewMode()
-        ? "View: drag to pan. Wheel scrolls; Ctrl+wheel zooms."
+        ? "View: click to set the last point; drag to pan. Ctrl+wheel zooms."
         : IsPropertiesMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Properties: click to inspect the selection. Esc cancels."
@@ -984,13 +1044,22 @@ void MainFrame::UpdateInformation() {
             : state_.PendingPoint()
                 ? "Line: choose the endpoint. Esc cancels the line."
                 : "Line: choose the start point. Wheel scrolls; Ctrl+wheel zooms.");
-    auto pointText = [](const std::optional<vector2::Point>& p) -> wxString {
-        return p ? wxString::Format("%.2f, %.2f mm", p->x, p->y) : wxString("--");
-    };
+    const auto coordinates = vector2::FormatCoordinates(canvas_->Candidate(), state_.LastPoint());
+    currentX_->SetLabel("X: " + coordinates.currentX);
+    currentY_->SetLabel("Y: " + coordinates.currentY);
+    relativeX_->SetLabel("X: " + coordinates.relativeX);
+    relativeY_->SetLabel("Y: " + coordinates.relativeY);
+    lastCoordinates_->SetLabel("Last (absolute X, Y): " + coordinates.last);
+    polarCoordinates_->SetLabel("Polar (distance, angle): " + coordinates.polar);
+    currentX_->SetToolTip("Current X: " + coordinates.currentX + " mm");
+    currentY_->SetToolTip("Current Y: " + coordinates.currentY + " mm");
+    relativeX_->SetToolTip("Relative X: " + coordinates.relativeX + " mm");
+    relativeY_->SetToolTip("Relative Y: " + coordinates.relativeY + " mm");
+    lastCoordinates_->SetToolTip(lastCoordinates_->GetLabel());
+    polarCoordinates_->SetToolTip(polarCoordinates_->GetLabel());
     const auto& activeLayer = state_.GetDocument().layers[state_.DrawingLayer()];
-    details_->SetLabel(wxString::Format("Layer: %s%s    Mouse: %s    Last: %s    Snap: %s (5 mm)    Zoom: %.1f px/mm",
+    details_->SetLabel(wxString::Format("Layer: %s%s    Snap: %s (5 mm)    Zoom: %.1f px/mm",
         activeLayer.name, activeLayer.visible ? "" : " (hidden)",
-        pointText(canvas_->Candidate()), pointText(state_.LastPoint()),
         snapEnabled_ ? "on" : "off", canvas_->ZoomFactor()));
     wxString name = path_.empty() ? "Untitled" : wxFileName(path_).GetFullName();
     SetTitle("Vector2 - " + name + (state_.IsModified() ? " *" : ""));
@@ -1182,8 +1251,17 @@ void DrawingCanvas::StopSelectionDrag() {
     if (HasCapture()) ReleaseMouse();
 }
 
+void DrawingCanvas::StopPan() {
+    if (!panning_) return;
+    panning_ = false;
+    panDragged_ = false;
+    if (HasCapture()) ReleaseMouse();
+    SetCursor(wxCursor(frame_->IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
+}
+
 void DrawingCanvas::ResetInteraction() {
     StopSelectionDrag();
+    StopPan();
     candidate_.reset();
     frame_->State().Cancel();
     Refresh(false);
@@ -1290,7 +1368,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
         gc->StrokeLine(px - 8, py, px + 8, py);
         gc->StrokeLine(px, py - 8, px, py + 8);
     }
-    if (!frame_->IsViewMode() && !panning_ && candidate_) {
+    if (!panning_ && candidate_) {
         vector2::DrawDrawingCursor(*gc, x(candidate_->x), y(candidate_->y), FromDIP(6));
     }
 }
@@ -1300,6 +1378,8 @@ void DrawingCanvas::StartPan(wxPoint position, bool leftButton) {
     SetFocus();
     panning_ = true;
     panWithLeft_ = leftButton;
+    panDragged_ = false;
+    panStart_ = position;
     lastMouse_ = position;
     if (!HasCapture()) CaptureMouse();
     SetCursor(wxCursor(wxCURSOR_HAND));
@@ -1309,7 +1389,13 @@ void DrawingCanvas::EndPan(wxPoint position) {
     if (HasCapture()) ReleaseMouse();
     SetCursor(wxCursor(frame_->IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     UpdateScrollbars();
-    UpdateCandidate(position);
+    if (GetClientRect().Contains(position)) {
+        UpdateCandidate(position);
+    } else {
+        candidate_.reset();
+        frame_->UpdateInformation();
+        Refresh(false);
+    }
 }
 void DrawingCanvas::CompleteGrouping() {
     const auto result = frame_->IsGroupMode() ? frame_->State().GroupSelection() : frame_->State().UngroupSelection();
@@ -1585,7 +1671,18 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
         }
         return;
     }
-    if (panning_ && panWithLeft_) EndPan(event.GetPosition());
+    if (panning_ && panWithLeft_) {
+        const wxPoint distance = event.GetPosition() - panStart_;
+        const bool measure = frame_->IsViewMode() && !panDragged_ &&
+            std::hypot(distance.x, distance.y) < FromDIP(4) && GetClientRect().Contains(event.GetPosition());
+        EndPan(event.GetPosition());
+        if (measure) {
+            if (!frame_->State().SetLastPoint(*candidate_))
+                frame_->SetNotice("Cannot set an invalid measurement point.");
+            else
+                frame_->SetNotice({});
+        }
+    }
 }
 void DrawingCanvas::OnMiddleDown(wxMouseEvent& event) {
     StartPan(event.GetPosition(), false);
@@ -1600,10 +1697,15 @@ void DrawingCanvas::OnMotion(wxMouseEvent& event) {
     }
     if (panning_) {
         wxPoint position = event.GetPosition();
-        offsetX_ += position.x - lastMouse_.x;
-        offsetY_ += position.y - lastMouse_.y;
-        lastMouse_ = position;
-        UpdateScrollbars();
+        const wxPoint distance = position - panStart_;
+        if (panWithLeft_ && !panDragged_ && std::hypot(distance.x, distance.y) >= FromDIP(4))
+            panDragged_ = true;
+        if (!panWithLeft_ || panDragged_) {
+            offsetX_ += position.x - lastMouse_.x;
+            offsetY_ += position.y - lastMouse_.y;
+            lastMouse_ = position;
+            UpdateScrollbars();
+        }
     }
     UpdateCandidate(event.GetPosition());
 }
@@ -1628,6 +1730,7 @@ void DrawingCanvas::OnWheel(wxMouseEvent& event) {
 void DrawingCanvas::OnKeyDown(wxKeyEvent& event) {
     if (event.GetKeyCode() == WXK_ESCAPE) {
         StopSelectionDrag();
+        StopPan();
         pendingHighSurrogate_.reset();
         frame_->State().Cancel();
         frame_->SetNotice({});
