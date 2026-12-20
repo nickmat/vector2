@@ -38,6 +38,27 @@ void Mouse(DrawingCanvas* canvas, wxEventType type, int x, int y) {
     event.SetEventObject(canvas);
     canvas->GetEventHandler()->ProcessEvent(event);
 }
+void RunJump(DrawingCanvas* canvas, vector2::JumpKind kind, const wxString& first, const wxString& second, bool cancel = false, int menuId = wxID_NONE) {
+    wxTheApp->CallAfter([=] {
+        auto* x = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("jump-first", canvas));
+        auto* y = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("jump-second", canvas));
+        Check(x && y, "jump dialog exposes both input fields");
+        if (!x || !y) return;
+        x->SetValue(first);
+        y->SetValue(second);
+        auto* dialog = dynamic_cast<wxDialog*>(wxGetTopLevelParent(x));
+        if (cancel) dialog->EndModal(wxID_CANCEL);
+        else {
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            dialog->GetEventHandler()->ProcessEvent(ok);
+        }
+    });
+    if (menuId == wxID_NONE) canvas->Jump(kind);
+    else {
+        wxCommandEvent event(wxEVT_MENU, menuId);
+        canvas->GetEventHandler()->ProcessEvent(event);
+    }
+}
 void Character(DrawingCanvas* canvas, int key, wxChar unicode) {
     wxKeyEvent event(wxEVT_CHAR);
     event.m_keyCode = key;
@@ -1915,6 +1936,114 @@ int main(int argc, char** argv) {
         frame->State().Undo();
         Check(SameElement(frame->State().GetDocument().layers[0].elements[0], textDoc.layers[0].elements[0]),
               "undo restores text and its original metrics");
+    }
+    if (canvas) {
+        using namespace vector2;
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        const std::optional<Point> current = Point{10, 20}, last = Point{-5, 3};
+        Check(close(CalculateJump(JumpKind::Absolute, 1.25, -2.5, {}, {}), 1.25, -2.5) &&
+              close(CalculateJump(JumpKind::CurrentXY, -3, 4, current, last), 7, 24) &&
+              close(CalculateJump(JumpKind::LastXY, -3, 4, current, last), -8, 7) &&
+              close(CalculateJump(JumpKind::CurrentPolar, 10, 90, current, last), 10, 30) &&
+              close(CalculateJump(JumpKind::LastPolar, 10, -90, current, last), -5, -7), "all five jump calculations use the correct origin and clockwise angle");
+        Check(!CalculateJump(JumpKind::LastXY, 1, 2, current, {}) &&
+              !CalculateJump(JumpKind::CurrentXY, 1, 2, {}, last) &&
+              !CalculateJump(JumpKind::CurrentPolar, -1, 0, current, last) &&
+              !CalculateJump(JumpKind::Absolute, std::numeric_limits<double>::infinity(), 0, {}, {}) &&
+              !CalculateJump(JumpKind::CurrentXY, std::numeric_limits<double>::max(), 0,
+                             Point{std::numeric_limits<double>::max(), 0}, {}), "jump rejects missing origins, invalid values and overflow");
+        auto menu = CreateJumpMenu(false, false);
+        auto* jumpMenu = menu->FindItemByPosition(0)->GetSubMenu();
+        const int absoluteId = jumpMenu->FindItem("Absolute X, Y...");
+        const int currentId = jumpMenu->FindItem("Relative to current: X, Y...");
+        const int currentPolarId = jumpMenu->FindItem("Relative to current: polar...");
+        const int lastId = jumpMenu->FindItem("Relative to last: X, Y...");
+        const int lastPolarId = jumpMenu->FindItem("Relative to last: polar...");
+        Check(absoluteId != wxNOT_FOUND && currentId != wxNOT_FOUND && currentPolarId != wxNOT_FOUND &&
+              lastId != wxNOT_FOUND && lastPolarId != wxNOT_FOUND && jumpMenu->IsEnabled(absoluteId) &&
+              !jumpMenu->IsEnabled(currentId) && !jumpMenu->IsEnabled(currentPolarId) &&
+              !jumpMenu->IsEnabled(lastId) && !jumpMenu->IsEnabled(lastPolarId), "jump menu disables unavailable reference points");
+        auto enabledMenu = CreateJumpMenu(true, true);
+        auto* enabledJump = enabledMenu->FindItemByPosition(0)->GetSubMenu();
+        Check(enabledJump->IsEnabled(currentId) && enabledJump->IsEnabled(currentPolarId) &&
+              enabledJump->IsEnabled(lastId) && enabledJump->IsEnabled(lastPolarId), "jump menu enables available reference points");
+        frame->State().Reset();
+        wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
+        frame->GetEventHandler()->ProcessEvent(view);
+        canvas->FitPage();
+        RunJump(canvas, JumpKind::Absolute, "12.345", "-6.789", false, absoluteId);
+        Check(close(canvas->Candidate(), 12.345, -6.789) && !frame->State().LastPoint() && !frame->State().IsModified(),
+              "absolute jump is exact despite grid snapping and does not commit a point");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEAVE_WINDOW, 400, 250);
+        Check(close(canvas->Candidate(), 12.345, -6.789), "jump survives mouse motion and leaving canvas");
+        canvas->ZoomAtCentre(1.25);
+        Check(close(canvas->Candidate(), 12.345, -6.789), "jump survives zoom");
+        RunJump(canvas, JumpKind::CurrentXY, "2", "3", false, currentId);
+        Check(close(canvas->Candidate(), 14.345, -3.789), "relative current jump chains from locked current");
+        RunJump(canvas, JumpKind::CurrentPolar, "10", "90", false, currentPolarId);
+        Check(close(canvas->Candidate(), 14.345, 6.211), "polar jump chains from current point");
+        RunJump(canvas, JumpKind::Absolute, "999", "999", true);
+        Check(close(canvas->Candidate(), 14.345, 6.211), "cancelled dialog preserves pending jump");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_LEFT_UP, 300, 200);
+        Check(close(frame->State().LastPoint(), 14.345, 6.211) && !frame->State().IsModified(),
+              "view click confirms jumped point as last without an edit");
+        RunJump(canvas, JumpKind::LastXY, "-4", "5", false, lastId);
+        Check(close(canvas->Candidate(), 10.345, 11.211), "relative last XY dialog uses last point");
+        RunJump(canvas, JumpKind::LastPolar, "2", "180", false, lastPolarId);
+        Check(close(canvas->Candidate(), 12.345, 6.211), "relative last polar dialog uses last point");
+        wxKeyEvent escapeJump(wxEVT_KEY_DOWN);
+        escapeJump.m_keyCode = WXK_ESCAPE;
+        canvas->GetEventHandler()->ProcessEvent(escapeJump);
+        wxCommandEvent lineMode(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Draw", "Line"));
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "2.25", "3.5");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Check(close(frame->State().PendingPoint(), 2.25, 3.5), "jump click starts line at exact coordinate");
+        RunJump(canvas, JumpKind::Absolute, "22", "25");
+        canvas->GetEventHandler()->ProcessEvent(escapeJump);
+        Check(close(frame->State().PendingPoint(), 2.25, 3.5), "escape cancels jump without cancelling in-progress line");
+        RunJump(canvas, JumpKind::LastPolar, "10", "90");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto& lines = frame->State().GetDocument().layers[0].elements;
+        const auto* line = lines.empty() ? nullptr : As<Line>(lines.back());
+        Check(line && std::abs(line->end.x - 2.25) < 1e-8 && std::abs(line->end.y - 13.5) < 1e-8,
+              "relative polar jump completes line at exact coordinate");
+        frame->State().Undo();
+        Check(frame->State().GetDocument().layers[0].elements.empty(), "undo removes line created with jumps");
+        frame->State().Reset();
+        Document moveDoc;
+        moveDoc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        frame->State().Reset(moveDoc);
+        wxCommandEvent moveMode(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("Edit", "Move"));
+        frame->GetEventHandler()->ProcessEvent(moveMode);
+        RunJump(canvas, JumpKind::Absolute, "5", "0");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_LEFT_UP, 300, 200);
+        Check(frame->State().SelectedPoints().size() == 2 && frame->State().FinishSelection(),
+              "jumped point selects an element at the exact drawing position, not the mouse");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::LastXY, "12.5", "7.25");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* moved = As<Line>(frame->State().GetDocument().layers[0].elements[0]);
+        Check(moved && moved->start.x == 12.5 && moved->start.y == 7.25, "jump points drive staged move operation");
+        frame->State().Undo();
+        Check(As<Line>(frame->State().GetDocument().layers[0].elements[0])->start.x == 0, "jump-based move is undoable");
+        RunJump(canvas, JumpKind::Absolute, "-20", "-20");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Mouse(canvas, wxEVT_LEFT_UP, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "30", "20");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        Check(frame->State().GetMoveStage() == MoveStage::From && frame->State().SelectedPoints().size() == 2,
+              "two jumped box corners select an element");
+        frame->State().Cancel();
+        RunJump(canvas, JumpKind::Absolute, "10000", "10000");
+        Check(close(canvas->Candidate(), 10000, 10000), "off-screen jump remains available after recentering");
+        canvas->GetEventHandler()->ProcessEvent(escapeJump);
     }
     frame->State().Reset();
     frame->Destroy();

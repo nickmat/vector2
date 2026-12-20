@@ -56,7 +56,12 @@ enum {
     ID_LayerUp,
     ID_LayerDown,
     ID_LayerShowAll,
-    ID_Properties
+    ID_Properties,
+    ID_JumpAbsolute,
+    ID_JumpCurrentXY,
+    ID_JumpCurrentPolar,
+    ID_JumpLastXY,
+    ID_JumpLastPolar
 };
 constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
@@ -279,6 +284,21 @@ void vector2::DrawRotationGuide(wxGraphicsContext& gc, Point centre, Point candi
     gc.SetPen(wxPen(wxColour(40, 100, 210), 1, wxPENSTYLE_SHORT_DASH));
     gc.StrokeLine(offsetX + centre.x * scale, offsetY + centre.y * scale,
                   offsetX + candidate.x * scale, offsetY + candidate.y * scale);
+}
+
+std::optional<vector2::Point> vector2::CalculateJump(JumpKind kind, double first, double second,
+                                                       const std::optional<Point>& current, const std::optional<Point>& last) {
+    if (!std::isfinite(first) || !std::isfinite(second)) return std::nullopt;
+    if (kind == JumpKind::Absolute) return Point{first, second};
+    const bool polar = kind == JumpKind::CurrentPolar || kind == JumpKind::LastPolar;
+    const auto& origin = kind == JumpKind::LastXY || kind == JumpKind::LastPolar ? last : current;
+    if (!origin || !FinitePoint(*origin) || (polar && first < 0)) return std::nullopt;
+    Point result;
+    if (polar) {
+        const double angle = std::fmod(second, 360.0) * ArcPi / 180.0;
+        result = {origin->x + first * std::cos(angle), origin->y + first * std::sin(angle)};
+    } else result = {origin->x + first, origin->y + second};
+    return FinitePoint(result) ? std::optional<Point>(result) : std::nullopt;
 }
 
 vector2::CoordinateReadout vector2::FormatCoordinates(const std::optional<Point>& current, const std::optional<Point>& last) {
@@ -1161,6 +1181,12 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_LEFT_DOWN, &DrawingCanvas::OnLeftDown, this);
     Bind(wxEVT_LEFT_DCLICK, &DrawingCanvas::OnLeftDoubleClick, this);
     Bind(wxEVT_LEFT_UP, &DrawingCanvas::OnLeftUp, this);
+    Bind(wxEVT_RIGHT_UP, &DrawingCanvas::OnRightDown, this);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::Absolute); }, ID_JumpAbsolute);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::CurrentXY); }, ID_JumpCurrentXY);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::CurrentPolar); }, ID_JumpCurrentPolar);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastXY); }, ID_JumpLastXY);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastPolar); }, ID_JumpLastPolar);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1204,16 +1230,111 @@ vector2::Point DrawingCanvas::Snap(vector2::Point point) const {
 }
 
 void DrawingCanvas::UpdateCandidate(wxPoint position) {
-    candidate_ = Snap(ToDrawing(position));
+    if (!jumpLocked_ && !contextOpen_) candidate_ = Snap(ToDrawing(position));
     frame_->UpdateInformation();
     Refresh(false);
 }
 
 void DrawingCanvas::RefreshCandidate() {
     wxPoint position = ScreenToClient(wxGetMousePosition());
-    if (GetClientRect().Contains(position)) candidate_ = Snap(ToDrawing(position));
-    else candidate_.reset();
+    if (!jumpLocked_ && !contextOpen_) {
+        if (GetClientRect().Contains(position)) candidate_ = Snap(ToDrawing(position));
+        else candidate_.reset();
+    }
     frame_->UpdateInformation();
+    Refresh(false);
+}
+
+std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
+    auto menu = std::make_unique<wxMenu>();
+    auto* jump = new wxMenu;
+    jump->Append(ID_JumpAbsolute, "Absolute X, Y...");
+    jump->AppendSeparator();
+    jump->Append(ID_JumpCurrentXY, "Relative to current: X, Y...");
+    jump->Append(ID_JumpCurrentPolar, "Relative to current: polar...");
+    jump->AppendSeparator();
+    jump->Append(ID_JumpLastXY, "Relative to last: X, Y...");
+    jump->Append(ID_JumpLastPolar, "Relative to last: polar...");
+    jump->Enable(ID_JumpCurrentXY, hasCurrent);
+    jump->Enable(ID_JumpCurrentPolar, hasCurrent);
+    jump->Enable(ID_JumpLastXY, hasLast);
+    jump->Enable(ID_JumpLastPolar, hasLast);
+    menu->AppendSubMenu(jump, "Jump to");
+    return menu;
+}
+
+void DrawingCanvas::OnRightDown(wxMouseEvent& event) {
+    if (panning_ || selectionPress_) return;
+    SetFocus();
+    if (!jumpLocked_) UpdateCandidate(event.GetPosition());
+    auto menu = vector2::CreateJumpMenu(candidate_.has_value(), frame_->State().LastPoint().has_value());
+    contextOpen_ = true;
+    PopupMenu(menu.get(), event.GetPosition());
+    contextOpen_ = false;
+}
+
+void DrawingCanvas::Jump(vector2::JumpKind kind) {
+    using vector2::JumpKind;
+    const bool absolute = kind == JumpKind::Absolute;
+    const bool polar = kind == JumpKind::CurrentPolar || kind == JumpKind::LastPolar;
+    const bool fromLast = kind == JumpKind::LastXY || kind == JumpKind::LastPolar;
+    const auto origin = fromLast ? frame_->State().LastPoint() : candidate_;
+    if (!absolute && !origin) {
+        frame_->SetNotice(fromLast ? "No last point is available for this jump." : "No current point is available for this jump.");
+        return;
+    }
+    wxDialog dialog(this, wxID_ANY, absolute ? "Jump to absolute" : fromLast ? "Jump relative to last" : "Jump relative to current");
+    auto* layout = new wxBoxSizer(wxVERTICAL);
+    auto* fields = new wxFlexGridSizer(2, 2, 5, 8);
+    fields->AddGrowableCol(1, 1);
+    fields->Add(new wxStaticText(&dialog, wxID_ANY, polar ? "Distance (mm):" : "X (mm):"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* first = new wxTextCtrl(&dialog, wxID_ANY, absolute && candidate_ ? wxString::Format("%.17g", candidate_->x) : "0");
+    first->SetName("jump-first");
+    fields->Add(first, 1, wxEXPAND);
+    fields->Add(new wxStaticText(&dialog, wxID_ANY, polar ? "Angle (degrees clockwise):" : "Y (mm):"), 0, wxALIGN_CENTER_VERTICAL);
+    auto* second = new wxTextCtrl(&dialog, wxID_ANY, absolute && candidate_ ? wxString::Format("%.17g", candidate_->y) : "0");
+    second->SetName("jump-second");
+    fields->Add(second, 1, wxEXPAND);
+    layout->Add(fields, 0, wxEXPAND | wxALL, 10);
+    layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 10);
+    dialog.SetSizerAndFit(layout);
+    first->SetFocus();
+    std::optional<vector2::Point> target;
+    dialog.Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        double a, b;
+        if (!first->GetValue().ToDouble(&a) || !second->GetValue().ToDouble(&b) ||
+            !std::isfinite(a) || !std::isfinite(b) || (polar && a < 0)) {
+            wxMessageBox("Enter finite numbers; polar distance must not be negative.", "Invalid jump", wxOK | wxICON_WARNING, &dialog);
+            return;
+        }
+        const auto point = vector2::CalculateJump(kind, a, b, candidate_, frame_->State().LastPoint());
+        if (!point) {
+            wxMessageBox("The resulting point is outside the supported coordinate range.", "Invalid jump", wxOK | wxICON_WARNING, &dialog);
+            return;
+        }
+        const auto size = GetClientSize();
+        const double px = point->x * pixelsPerUnit_, py = point->y * pixelsPerUnit_;
+        if (!std::isfinite(px) || !std::isfinite(py) ||
+            !std::isfinite(size.x / 2.0 - px) || !std::isfinite(size.y / 2.0 - py) ||
+            std::abs((size.x / 2.0 - px) + px - size.x / 2.0) > 1 ||
+            std::abs((size.y / 2.0 - py) + py - size.y / 2.0) > 1) {
+            wxMessageBox("The resulting point is outside the supported coordinate range.", "Invalid jump", wxOK | wxICON_WARNING, &dialog);
+            return;
+        }
+        target = *point;
+        dialog.EndModal(wxID_OK);
+    }, wxID_OK);
+    if (dialog.ShowModal() != wxID_OK || !target) return;
+    candidate_ = *target;
+    jumpLocked_ = true;
+    const wxSize size = GetClientSize();
+    const double x = offsetX_ + target->x * pixelsPerUnit_, y = offsetY_ + target->y * pixelsPerUnit_;
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || y < 0 || x >= size.x || y >= size.y) {
+        offsetX_ = size.x / 2.0 - target->x * pixelsPerUnit_;
+        offsetY_ = size.y / 2.0 - target->y * pixelsPerUnit_;
+        UpdateScrollbars();
+    }
+    frame_->SetNotice("Jump set. Click to confirm, or press Escape to return to the mouse.");
     Refresh(false);
 }
 
@@ -1262,6 +1383,7 @@ void DrawingCanvas::StopPan() {
 void DrawingCanvas::ResetInteraction() {
     StopSelectionDrag();
     StopPan();
+    jumpLocked_ = false;
     candidate_.reset();
     frame_->State().Cancel();
     Refresh(false);
@@ -1389,7 +1511,7 @@ void DrawingCanvas::EndPan(wxPoint position) {
     if (HasCapture()) ReleaseMouse();
     SetCursor(wxCursor(frame_->IsViewMode() ? wxCURSOR_HAND : wxCURSOR_CROSS));
     UpdateScrollbars();
-    if (GetClientRect().Contains(position)) {
+    if (GetClientRect().Contains(position) || jumpLocked_) {
         UpdateCandidate(position);
     } else {
         candidate_.reset();
@@ -1436,7 +1558,9 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     if (panning_ || selectionPress_) return;
     selectionBeforeBoxClick_.reset();
     SetFocus();
+    const bool jumped = jumpLocked_;
     UpdateCandidate(event.GetPosition());
+    jumpLocked_ = false;
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
         if ((frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode()) &&
@@ -1568,6 +1692,7 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
         const auto result = frame_->State().MoveClick(*candidate_, frame_->IsStretchMode(), frame_->IsBreakMode());
         if (firstCorner && result == vector2::MoveResult::Accepted) {
             selectionPressPosition_ = event.GetPosition();
+            selectionJumpPoint_ = jumped ? candidate_ : std::nullopt;
             selectionPress_ = true;
             selectionDragged_ = false;
             CaptureMouse();
@@ -1626,7 +1751,12 @@ void DrawingCanvas::OnLeftDoubleClick(wxMouseEvent& event) {
         } else if (stage == vector2::MoveStage::BoxSecond) {
             state.FinishSelectionWithoutBox();
         } else if (stage == vector2::MoveStage::BoxFirst) {
-            SelectTouch(event.GetPosition());
+            if (jumpLocked_ && candidate_) {
+                state.SelectTouch(*candidate_, TouchTolerance(), frame_->IsStretchMode(), frame_->IsBreakMode());
+                jumpLocked_ = false;
+            } else {
+                SelectTouch(event.GetPosition());
+            }
             state.FinishSelection();
         } else {
             OnLeftDown(event);
@@ -1657,11 +1787,15 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
         const wxPoint distance = event.GetPosition() - selectionPressPosition_;
         const bool dragged = selectionDragged_ || std::hypot(distance.x, distance.y) >= FromDIP(4);
         const wxPoint pressPosition = selectionPressPosition_;
+        const auto jumpPoint = selectionJumpPoint_;
+        selectionJumpPoint_.reset();
         StopSelectionDrag();
         if (frame_->IsSelectionMode() && frame_->State().GetMoveStage() == vector2::MoveStage::BoxSecond) {
             if (dragged) {
                 UpdateCandidate(event.GetPosition());
                 HandleSelectionResult(frame_->State().MoveClick(*candidate_, frame_->IsStretchMode(), frame_->IsBreakMode()));
+            } else if (jumpPoint) {
+                frame_->State().SelectTouch(*jumpPoint, TouchTolerance(), frame_->IsStretchMode(), frame_->IsBreakMode());
             } else {
                 SelectTouch(pressPosition);
             }
@@ -1677,7 +1811,8 @@ void DrawingCanvas::OnLeftUp(wxMouseEvent& event) {
             std::hypot(distance.x, distance.y) < FromDIP(4) && GetClientRect().Contains(event.GetPosition());
         EndPan(event.GetPosition());
         if (measure) {
-            if (!frame_->State().SetLastPoint(*candidate_))
+            jumpLocked_ = false;
+            if (!candidate_ || !frame_->State().SetLastPoint(*candidate_))
                 frame_->SetNotice("Cannot set an invalid measurement point.");
             else
                 frame_->SetNotice({});
@@ -1710,7 +1845,7 @@ void DrawingCanvas::OnMotion(wxMouseEvent& event) {
     UpdateCandidate(event.GetPosition());
 }
 void DrawingCanvas::OnLeave(wxMouseEvent&) {
-    if (!panning_) { candidate_.reset(); frame_->UpdateInformation(); Refresh(false); }
+    if (!panning_ && !jumpLocked_ && !contextOpen_) { candidate_.reset(); frame_->UpdateInformation(); Refresh(false); }
 }
 void DrawingCanvas::OnWheel(wxMouseEvent& event) {
     if (event.GetWheelRotation() == 0 || event.GetWheelDelta() == 0) return;
@@ -1729,6 +1864,12 @@ void DrawingCanvas::OnWheel(wxMouseEvent& event) {
 }
 void DrawingCanvas::OnKeyDown(wxKeyEvent& event) {
     if (event.GetKeyCode() == WXK_ESCAPE) {
+        if (jumpLocked_) {
+            jumpLocked_ = false;
+            frame_->SetNotice({});
+            RefreshCandidate();
+            return;
+        }
         StopSelectionDrag();
         StopPan();
         pendingHighSurrogate_.reset();

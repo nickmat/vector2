@@ -4,6 +4,7 @@
 #include "Grid.h"
 
 #include <wx/wx.h>
+#include <memory>
 #include <optional>
 
 class DrawingCanvas;
@@ -11,6 +12,10 @@ class wxToolBar;
 class wxCheckListBox;
 
 namespace vector2 {
+enum class JumpKind { Absolute, CurrentXY, CurrentPolar, LastXY, LastPolar };
+std::unique_ptr<wxMenu> CreateJumpMenu(bool hasCurrent, bool hasLast);
+std::optional<Point> CalculateJump(JumpKind kind, double first, double second,
+                                   const std::optional<Point>& current, const std::optional<Point>& last);
 struct CoordinateReadout {
     wxString current;
     wxString last;
@@ -130,6 +135,7 @@ public:
     void StopPan();
     void RefreshCandidate();
     void UpdateScrollbars();
+    void Jump(vector2::JumpKind kind);
     const std::optional<vector2::Point>& Candidate() const { return candidate_; }
     double ZoomFactor() const { return pixelsPerUnit_; }
 
@@ -147,6 +153,7 @@ private:
     void OnLeftDown(wxMouseEvent& event);
     void OnLeftDoubleClick(wxMouseEvent& event);
     void OnLeftUp(wxMouseEvent& event);
+    void OnRightDown(wxMouseEvent& event);
     void OnMiddleDown(wxMouseEvent& event);
     void OnMiddleUp(wxMouseEvent& event);
     void OnMotion(wxMouseEvent& event);
@@ -177,7 +184,10 @@ private:
     bool selectionDragged_ = false;
     std::optional<vector2::DrawingState::SelectionCheckpoint> selectionBeforeBoxClick_;
     wxPoint selectionPressPosition_;
+    std::optional<vector2::Point> selectionJumpPoint_;
     bool trackingScrollbar_ = false;
+    bool jumpLocked_ = false;
+    bool contextOpen_ = false;
     ScrollAxis horizontal_;
     ScrollAxis vertical_;
     wxPoint lastMouse_;
