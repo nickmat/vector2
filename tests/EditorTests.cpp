@@ -1,6 +1,8 @@
 #include "Editor.h"
 
 #include <wx/dcmemory.h>
+#include <wx/fileconf.h>
+#include <wx/filename.h>
 #include <wx/iconbndl.h>
 #include <wx/toolbar.h>
 
@@ -442,6 +444,9 @@ int main(int argc, char** argv) {
               highDpi.GetRed(7, 10) == 255 && highDpi.GetRed(12, 10) == 255,
               "DPI-scaled dot uses the supplied minimum size");
     }
+    const wxString configPath = wxFileName::CreateTempFileName("vector2-config");
+    Check(!configPath.empty(), "create isolated editor configuration");
+    auto* previousConfig = wxConfigBase::Set(new wxFileConfig("", "", configPath, "", wxCONFIG_USE_LOCAL_FILE));
     auto* frame = new MainFrame();
     frame->Show();
     wxTheApp->Yield();
@@ -1969,6 +1974,10 @@ int main(int argc, char** argv) {
         auto* enabledJump = enabledMenu->FindItemByPosition(0)->GetSubMenu();
         Check(enabledJump->IsEnabled(currentId) && enabledJump->IsEnabled(currentPolarId) &&
               enabledJump->IsEnabled(lastId) && enabledJump->IsEnabled(lastPolarId), "jump menu enables available reference points");
+        auto* nearestMenu = menu->FindItemByPosition(1)->GetSubMenu();
+        const int nearestId = nearestMenu->FindItem("End point");
+        Check(nearestId != wxNOT_FOUND && !nearestMenu->IsEnabled(nearestId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(nearestId), "nearest endpoint requires current point");
         frame->State().Reset();
         wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
         frame->GetEventHandler()->ProcessEvent(view);
@@ -2044,10 +2053,63 @@ int main(int argc, char** argv) {
         RunJump(canvas, JumpKind::Absolute, "10000", "10000");
         Check(close(canvas->Candidate(), 10000, 10000), "off-screen jump remains available after recentering");
         canvas->GetEventHandler()->ProcessEvent(escapeJump);
+
+        const int settingsIndex = frame->GetMenuBar()->FindMenu("Settings");
+        const int areaId = frame->GetMenuBar()->GetMenu(settingsIndex)->FindItem("Jump area...");
+        Check(areaId != wxNOT_FOUND && frame->JumpArea() == 30, "jump area has default and settings menu");
+        wxTheApp->CallAfter([&] {
+            auto* input = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("jump-area", frame));
+            Check(input != nullptr, "jump area dialog exposes input");
+            if (!input) return;
+            input->SetValue("10");
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(input)->GetEventHandler()->ProcessEvent(ok);
+        });
+        wxCommandEvent areaEvent(wxEVT_MENU, areaId);
+        frame->GetEventHandler()->ProcessEvent(areaEvent);
+        wxFileConfig persisted("", "", configPath, "", wxCONFIG_USE_LOCAL_FILE);
+        double saved = 0;
+        Check(frame->JumpArea() == 10 && persisted.Read("JumpArea", &saved) && saved == 10,
+              "jump area is saved to persistent configuration");
+        auto* restored = new MainFrame();
+        Check(restored->JumpArea() == 10, "new frame restores saved jump area");
+        restored->Destroy();
+        wxTheApp->Yield();
+        wxTheApp->CallAfter([&] {
+            auto* input = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("jump-area", frame));
+            Check(input != nullptr, "jump area dialog opens for cancel");
+            if (input) { input->SetValue("99"); dynamic_cast<wxDialog*>(wxGetTopLevelParent(input))->EndModal(wxID_CANCEL); }
+        });
+        frame->GetEventHandler()->ProcessEvent(areaEvent);
+        Check(frame->JumpArea() == 10, "cancel preserves jump area");
+
+        Document nearestDoc;
+        nearestDoc.drawingScale = 2;
+        nearestDoc.layers[0].elements.push_back(Element{Line{{9.25, 0}, {30, 0}}});
+        frame->State().Reset(nearestDoc);
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "100", "100");
+        wxCommandEvent nearestEvent(wxEVT_MENU, nearestId);
+        canvas->GetEventHandler()->ProcessEvent(nearestEvent);
+        Check(close(canvas->Candidate(), 100, 100) && close(frame->State().PendingPoint(), 0, 0),
+              "unsuccessful nearest jump preserves current and active operation");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        canvas->GetEventHandler()->ProcessEvent(nearestEvent);
+        Check(close(canvas->Candidate(), 9.25, 0) && close(frame->State().PendingPoint(), 0, 0),
+              "nearest scales paper area and bypasses snap during drawing");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* completed = As<Line>(frame->State().GetDocument().layers[0].elements.back());
+        Check(completed && completed->end.x == 9.25 && completed->end.y == 0,
+              "nearest remains fixed and confirms the active line");
     }
     frame->State().Reset();
     frame->Destroy();
     wxTheApp->Yield();
+    delete wxConfigBase::Set(previousConfig);
+    if (!configPath.empty()) wxRemoveFile(configPath);
     wxTheApp->OnExit();
     wxEntryCleanup();
     return failures ? 1 : 0;

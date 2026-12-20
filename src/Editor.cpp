@@ -1,6 +1,8 @@
 #include "Editor.h"
+#include "NearestGeometry.h"
 
 #include <wx/artprov.h>
+#include <wx/config.h>
 #include <wx/checklst.h>
 #include <wx/dcmemory.h>
 #include <wx/dcbuffer.h>
@@ -61,7 +63,9 @@ enum {
     ID_JumpCurrentXY,
     ID_JumpCurrentPolar,
     ID_JumpLastXY,
-    ID_JumpLastPolar
+    ID_JumpLastPolar,
+    ID_JumpNearestEndpoint,
+    ID_JumpArea
 };
 constexpr double MinZoom = 0.001;
 constexpr double MaxZoom = 100.0;
@@ -581,6 +585,10 @@ MainFrame::MainFrame()
     view->Append(ID_ZoomIn, "Zoom &in\tCtrl++");
     view->Append(ID_ZoomOut, "Zoom &out\tCtrl+-");
     view->Append(ID_Fit, "&Fit page\tCtrl+0");
+    auto* settings = new wxMenu;
+    auto* preferences = new wxMenu;
+    preferences->Append(ID_JumpArea, "Jump area...");
+    settings->AppendSubMenu(preferences, "&Preferences");
     auto* help = new wxMenu;
     help->Append(wxID_ABOUT, "&About");
     auto* menus = new wxMenuBar;
@@ -588,6 +596,7 @@ MainFrame::MainFrame()
     menus->Append(edit, "&Edit");
     menus->Append(draw, "&Draw");
     menus->Append(view, "&View");
+    menus->Append(settings, "&Settings");
     menus->Append(help, "&Help");
     SetMenuBar(menus);
 
@@ -758,6 +767,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, &MainFrame::OnZoomIn, this, ID_ZoomIn);
     Bind(wxEVT_MENU, &MainFrame::OnZoomOut, this, ID_ZoomOut);
     Bind(wxEVT_MENU, &MainFrame::OnFit, this, ID_Fit);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { ChooseJumpArea(); }, ID_JumpArea);
     Bind(wxEVT_MENU, &MainFrame::OnAbout, this, wxID_ABOUT);
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::OnClose, this);
     Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { OnLayerSelected(); }, ID_LayerList);
@@ -793,6 +803,12 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Properties); }, ID_Properties);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(gridMode_ == vector2::GridMode::Visible); }, ID_GridVisible);
+    auto* config = wxConfigBase::Get();
+    if (config && config->HasEntry("JumpArea")) {
+        double saved = 0;
+        if (config->Read("JumpArea", &saved) && vector2::ValidJumpAreaWidth(saved)) jumpArea_ = saved;
+        else wxLogWarning("Invalid saved jump area; using 30 mm.");
+    }
     textFont_ = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
     textFont_.SetPointSize(12);
     Centre();
@@ -947,6 +963,34 @@ void MainFrame::ChooseTextFont() {
     data.EnableEffects(false);
     wxFontDialog dialog(this, data);
     if (dialog.ShowModal() == wxID_OK) textFont_ = dialog.GetFontData().GetChosenFont();
+    canvas_->SetFocus();
+}
+
+void MainFrame::ChooseJumpArea() {
+    wxDialog dialog(this, wxID_ANY, "Jump area");
+    auto* layout = new wxBoxSizer(wxVERTICAL);
+    layout->Add(new wxStaticText(&dialog, wxID_ANY, "Square width on paper (mm):"), 0, wxALL, 10);
+    auto* input = new wxTextCtrl(&dialog, wxID_ANY, wxString::Format("%.17g", jumpArea_));
+    input->SetName("jump-area");
+    layout->Add(input, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
+    layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 10);
+    dialog.SetSizerAndFit(layout);
+    dialog.Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        double value;
+        if (!input->GetValue().ToDouble(&value) || !vector2::ValidJumpAreaWidth(value)) {
+            wxMessageBox("Enter a positive finite width for the jump area.", "Invalid jump area", wxOK | wxICON_WARNING, &dialog);
+            input->SetFocus();
+            return;
+        }
+        auto* config = wxConfigBase::Get();
+        if (!config || !config->Write("JumpArea", value) || !config->Flush()) {
+            wxMessageBox("Could not save the jump area preference. It may not be retained after this session.",
+                         "Jump area", wxOK | wxICON_WARNING, &dialog);
+        }
+        jumpArea_ = value;
+        dialog.EndModal(wxID_OK);
+    }, wxID_OK);
+    dialog.ShowModal();
     canvas_->SetFocus();
 }
 
@@ -1187,6 +1231,7 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::CurrentPolar); }, ID_JumpCurrentPolar);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastXY); }, ID_JumpLastXY);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Jump(vector2::JumpKind::LastPolar); }, ID_JumpLastPolar);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearestEndpoint(); }, ID_JumpNearestEndpoint);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1260,6 +1305,10 @@ std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
     jump->Enable(ID_JumpLastXY, hasLast);
     jump->Enable(ID_JumpLastPolar, hasLast);
     menu->AppendSubMenu(jump, "Jump to");
+    auto* nearest = new wxMenu;
+    nearest->Append(ID_JumpNearestEndpoint, "End point");
+    nearest->Enable(ID_JumpNearestEndpoint, hasCurrent);
+    menu->AppendSubMenu(nearest, "Jump nearest");
     return menu;
 }
 
@@ -1325,13 +1374,43 @@ void DrawingCanvas::Jump(vector2::JumpKind kind) {
         dialog.EndModal(wxID_OK);
     }, wxID_OK);
     if (dialog.ShowModal() != wxID_OK || !target) return;
-    candidate_ = *target;
-    jumpLocked_ = true;
+    SetJumpPoint(*target);
+}
+
+void DrawingCanvas::JumpNearestEndpoint() {
+    if (!candidate_) {
+        frame_->SetNotice("No current point is available for this jump.");
+        return;
+    }
+    const auto& document = frame_->State().GetDocument();
+    const double width = frame_->JumpArea() * document.drawingScale;
+    if (!vector2::ValidJumpAreaWidth(width)) {
+        frame_->SetNotice("The jump area is outside the supported range at this drawing scale.");
+        return;
+    }
+    const auto target = vector2::NearestEndpoint(document, *candidate_, width);
+    if (!target) {
+        frame_->SetNotice("No endpoint found in the jump area.");
+        return;
+    }
+    SetJumpPoint(*target);
+}
+
+void DrawingCanvas::SetJumpPoint(vector2::Point target) {
     const wxSize size = GetClientSize();
-    const double x = offsetX_ + target->x * pixelsPerUnit_, y = offsetY_ + target->y * pixelsPerUnit_;
+    const double px = target.x * pixelsPerUnit_, py = target.y * pixelsPerUnit_;
+    if (!std::isfinite(px) || !std::isfinite(py) ||
+        std::abs((size.x / 2.0 - px) + px - size.x / 2.0) > 1 ||
+        std::abs((size.y / 2.0 - py) + py - size.y / 2.0) > 1) {
+        frame_->SetNotice("The jump point is outside the supported view range.");
+        return;
+    }
+    candidate_ = target;
+    jumpLocked_ = true;
+    const double x = offsetX_ + px, y = offsetY_ + py;
     if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || y < 0 || x >= size.x || y >= size.y) {
-        offsetX_ = size.x / 2.0 - target->x * pixelsPerUnit_;
-        offsetY_ = size.y / 2.0 - target->y * pixelsPerUnit_;
+        offsetX_ = size.x / 2.0 - target.x * pixelsPerUnit_;
+        offsetY_ = size.y / 2.0 - target.y * pixelsPerUnit_;
         UpdateScrollbars();
     }
     frame_->SetNotice("Jump set. Click to confirm, or press Escape to return to the mouse.");

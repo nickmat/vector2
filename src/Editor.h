@@ -58,6 +58,7 @@ public:
     void OnShowAllLayers();
     vector2::DrawingState& State() { return state_; }
     bool SnapEnabled() const { return snapEnabled_; }
+    double JumpArea() const { return jumpArea_; }
     bool IsViewMode() const { return mode_ == Mode::View; }
     bool IsPolylineMode() const { return mode_ == Mode::Polyline; }
     bool IsPolygonMode() const { return mode_ == Mode::Polygon; }
@@ -86,6 +87,7 @@ private:
     enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete, Properties };
     void SetMode(Mode mode);
     void ChooseTextFont();
+    void ChooseJumpArea();
     bool ConfirmDiscard();
     bool Save(bool saveAs);
     void OnNew(wxCommandEvent&);
@@ -120,6 +122,7 @@ private:
     wxFont textFont_;
     bool textEntryActive_ = false;
     bool snapEnabled_ = true;
+    double jumpArea_ = 30.0;
     Mode mode_ = Mode::View;
     vector2::GridMode gridMode_ = vector2::GridMode::Visible;
 };
@@ -143,6 +146,8 @@ private:
     vector2::Point ToDrawing(wxPoint screen) const;
     vector2::Point Snap(vector2::Point point) const;
     void UpdateCandidate(wxPoint position);
+    void SetJumpPoint(vector2::Point point);
+    void JumpNearestEndpoint();
     double TouchTolerance() const;
     bool SelectTouch(wxPoint position);
     void HandleSelectionResult(vector2::MoveResult result);

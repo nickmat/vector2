@@ -1,5 +1,6 @@
 #include "Document.h"
 #include "DrawingState.h"
+#include "NearestGeometry.h"
 
 #include <wx/file.h>
 #include <wx/filename.h>
@@ -80,6 +81,50 @@ int main() {
               SameElement(properties.GetDocument().layers[1].elements[0], doc.layers[1].elements[0]), "undo restores all properties");
         Check(properties.Redo() && As<Line>(properties.GetDocument().layers[0].elements[0])->end.x == 12,
               "redo reapplies all properties");
+    }
+
+    {
+        using namespace vector2;
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document doc;
+        auto& elements = doc.layers[0].elements;
+        elements.push_back(Element{Line{{5, 5}, {30, 30}}});
+        Check(close(NearestEndpoint(doc, {0, 0}, 10), 5, 5), "nearest includes square corners");
+        Check(!NearestEndpoint(doc, {0, 0}, 9.99), "nearest excludes outside square");
+        elements.push_back(Element{vector2::Polyline{{{4, 0}, {2, 1}, {20, 20}}}});
+        elements.push_back(Element{vector2::Polygon{{{-3, 0}, {-2, -1}, {-4, -4}}}});
+        Check(close(NearestEndpoint(doc, {0, 0}, 10), 2, 1), "nearest ranks all vertices by distance");
+        Check(close(NearestEndpoint(doc, {-3, 0}, 2), -3, 0), "polygon vertices are endpoints");
+        Group inner;
+        inner.children.push_back(Element{Line{{0.25, 0.5}, {40, 40}}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        doc.layers.push_back(Layer{"visible", true, {Element{outer}}});
+        doc.layers.push_back(Layer{"hidden", false, {Element{Line{{0, 0}, {1, 0}}}}});
+        Check(close(NearestEndpoint(doc, {0, 0}, 10), 0.25, 0.5), "nearest traverses groups but skips hidden layers");
+        Document arcs;
+        arcs.layers[0].elements.push_back(Element{CentreArc{{0, 0}, {10, 0}, {0, 20}}});
+        arcs.layers[0].elements.push_back(Element{ThreePointArc{{30, 0}, {40, 0}, {35, 0}}});
+        arcs.layers[0].elements.push_back(Element{Circle{{50, 0}, 5}});
+        Text text; text.position = {60, 0};
+        arcs.layers[0].elements.push_back(Element{text});
+        Check(close(NearestEndpoint(arcs, {0, 10}, 2), 0, 10), "centre arc uses projected drawn endpoint");
+        Check(!NearestEndpoint(arcs, {0, 20}, 2), "centre arc direction point is not an endpoint");
+        Check(close(NearestEndpoint(arcs, {40, 0}, 2), 40, 0), "collinear three-point arc end is eligible");
+        Check(!NearestEndpoint(arcs, {35, 0}, 2) && !NearestEndpoint(arcs, {50, 0}, 2) &&
+              !NearestEndpoint(arcs, {60, 0}, 2), "arc middle, circle centre and text anchor are not endpoints");
+        Check(!NearestEndpoint(doc, {0, 0}, 0) && !NearestEndpoint(doc, {0, 0}, std::numeric_limits<double>::infinity()) &&
+              !NearestEndpoint(doc, {std::numeric_limits<double>::infinity(), 0}, 10), "nearest rejects invalid inputs");
+        Check(ValidJumpAreaWidth(10) && !ValidJumpAreaWidth(0) && !ValidJumpAreaWidth(-1) &&
+              !ValidJumpAreaWidth(std::numeric_limits<double>::infinity()) &&
+              !ValidJumpAreaWidth(std::numeric_limits<double>::quiet_NaN()) &&
+              !ValidJumpAreaWidth(std::numeric_limits<double>::denorm_min()), "jump area requires a usable positive finite width");
+        Document huge;
+        huge.layers[0].elements.push_back(Element{Line{{2, 0}, {1, 0}}});
+        Check(close(NearestEndpoint(huge, {0, 0}, std::numeric_limits<double>::max()), 1, 0),
+              "nearest ranks small distances in a very large area");
     }
 
     vector2::DrawingState state;
