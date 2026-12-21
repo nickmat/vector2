@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace vector2 {
@@ -27,7 +28,8 @@ wxString TypeName(const Element& e) {
     if (As<CentreArc>(e)) return "Centre arc";
     if (As<ThreePointArc>(e)) return "Three-point arc";
     if (As<Text>(e)) return "Text";
-    return "Group";
+    const auto* group = As<Group>(e);
+    return group && group->symbol ? "Symbol" : "Group";
 }
 
 bool EditElement(wxWindow* parent, Element& element, const Measure& measure);
@@ -63,7 +65,54 @@ bool EditElement(wxWindow* parent, Element& element, const Measure& measure) {
             children.push_back(&group->children[i]);
             labels.Add(wxString::Format("%zu. %s", i + 1, TypeName(group->children[i])));
         }
-        if (!EditList(parent, "Group properties", children, labels, measure)) return false;
+        if (group->symbol) {
+            wxDialog dialog(parent, wxID_ANY, "Symbol properties");
+            auto* layout = new wxBoxSizer(wxVERTICAL);
+            auto* fields = new wxFlexGridSizer(2, 5, 8);
+            fields->AddGrowableCol(1, 1);
+            const auto addField = [&](const wxString& label, const wxString& value) {
+                fields->Add(new wxStaticText(&dialog, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+                auto* input = new wxTextCtrl(&dialog, wxID_ANY, value);
+                input->SetName(label);
+                fields->Add(input, 1, wxEXPAND);
+                return input;
+            };
+            auto* name = addField("Name", group->symbol->name);
+            auto* reference = addField("Reference", wxString::Format("%d", group->symbol->reference));
+            const wxString originalX = wxString::Format("%.17g", group->symbol->hotspot.x);
+            const wxString originalY = wxString::Format("%.17g", group->symbol->hotspot.y);
+            auto* x = addField("Hotspot X", originalX);
+            auto* y = addField("Hotspot Y", originalY);
+            layout->Add(fields, 0, wxEXPAND | wxALL, 10);
+            auto* open = new wxButton(&dialog, wxID_ANY, "Edit contents...");
+            layout->Add(open, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+            layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 8);
+            dialog.SetSizerAndFit(layout);
+            open->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+                auto edited = group->children;
+                std::vector<Element*> editable;
+                for (auto& child : edited) editable.push_back(&child);
+                if (EditList(&dialog, "Symbol contents", editable, labels, measure)) group->children = std::move(edited);
+            });
+            dialog.Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+                long number;
+                Point hotspot = group->symbol->hotspot;
+                if (!reference->GetValue().ToLong(&number) || number <= 0 || number > std::numeric_limits<int>::max() ||
+                    (x->GetValue() != originalX && !x->GetValue().ToDouble(&hotspot.x)) ||
+                    (y->GetValue() != originalY && !y->GetValue().ToDouble(&hotspot.y))) {
+                    wxMessageBox("Enter a positive reference and finite hotspot coordinates.", "Invalid properties", wxOK | wxICON_WARNING, &dialog);
+                    return;
+                }
+                SymbolInfo symbol{name->GetValue(), static_cast<int>(number), hotspot};
+                if (!ValidSymbolInfo(symbol)) {
+                    wxMessageBox("Enter a valid name and finite hotspot coordinates.", "Invalid properties", wxOK | wxICON_WARNING, &dialog);
+                    return;
+                }
+                group->symbol = std::move(symbol);
+                dialog.EndModal(wxID_OK);
+            }, wxID_OK);
+            if (dialog.ShowModal() != wxID_OK) return false;
+        } else if (!EditList(parent, "Group properties", children, labels, measure)) return false;
         element = std::move(working);
         return true;
     }

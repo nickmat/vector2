@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -83,9 +84,28 @@ inline bool ValidText(const Text& text) {
 
 struct Element;
 
-// A group nests any elements. A symbol is a group copied from a library.
+struct SymbolInfo {
+    wxString name;
+    int reference = 0;
+    Point hotspot;
+};
+
+inline bool ValidSymbolInfo(const SymbolInfo& symbol) {
+    if (symbol.name.empty() || symbol.reference <= 0 || !FinitePoint(symbol.hotspot)) return false;
+    const std::wstring chars = symbol.name.ToStdWstring();
+    for (std::size_t i = 0; i < chars.size(); ++i) {
+        const unsigned long ch = static_cast<unsigned long>(chars[i]);
+        if (ch >= 0xd800 && ch <= 0xdbff) {
+            if (++i == chars.size() || chars[i] < 0xdc00 || chars[i] > 0xdfff) return false;
+        } else if (ch < 32 || ch == 127 || (ch >= 0xdc00 && ch <= 0xdfff) ||
+                   ch == 0xfffe || ch == 0xffff || ch > 0x10ffff) return false;
+    }
+    return true;
+}
+
 struct Group {
     std::vector<Element> children;
+    std::optional<SymbolInfo> symbol;
 };
 
 struct Element {
@@ -110,7 +130,9 @@ void ForEachPoint(const Element& element, F&& visit) {
     } else if (const auto* text = std::get_if<Text>(&element.shape)) {
         visit(text->position);
     } else {
-        for (const auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
+        const auto& group = std::get<Group>(element.shape);
+        if (group.symbol) visit(group.symbol->hotspot);
+        for (const auto& child : group.children) ForEachPoint(child, visit);
     }
 }
 
@@ -132,7 +154,9 @@ void ForEachPoint(Element& element, F&& visit) {
     } else if (auto* text = std::get_if<Text>(&element.shape)) {
         visit(text->position);
     } else {
-        for (auto& child : std::get<Group>(element.shape).children) ForEachPoint(child, visit);
+        auto& group = std::get<Group>(element.shape);
+        if (group.symbol) visit(group.symbol->hotspot);
+        for (auto& child : group.children) ForEachPoint(child, visit);
     }
 }
 

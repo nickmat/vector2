@@ -37,6 +37,134 @@ int main() {
         using namespace vector2;
         Document doc;
         doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Group nested;
+        nested.children.push_back(Element{Line{{20, 0}, {30, 0}}});
+        doc.layers[0].elements.push_back(Element{nested});
+        DrawingState state;
+        state.Reset(doc);
+        Check(state.SelectTouch({5, 0}, 0.1) && state.FinishSelection(), "select one element for symbol");
+        Check(state.GroupSelection(SymbolInfo{"Door & <frame>", 7, {3, 4}}) == GroupResult::Done,
+              "create a single-element symbol");
+        const auto* symbol = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(symbol && symbol->symbol && symbol->symbol->reference == 7 && symbol->symbol->hotspot.x == 3,
+              "symbol metadata stored with geometry");
+        state.Undo();
+        Check(state.GetDocument().layers[0].elements.size() == 2 && !As<Group>(state.GetDocument().layers[0].elements[0]),
+              "undo symbol creation restores original geometry");
+        state.Redo();
+        Document created = state.GetDocument();
+        Check(state.SelectTouch({5, 0}, 0.1) && state.FinishSelection() &&
+              state.GroupSelection() == GroupResult::ContainsSymbol &&
+              state.GroupSelection(SymbolInfo{"nested", 8, {0, 0}}) == GroupResult::ContainsSymbol,
+              "ordinary groups and symbols cannot contain definitions");
+        state.Cancel();
+        Check(state.SelectTouch({25, 0}, 0.1) && state.FinishSelection() &&
+              state.GroupSelection(SymbolInfo{"duplicate", 7, {0, 0}}) == GroupResult::DuplicateReference,
+              "duplicate reference rejected atomically");
+        Check(state.GroupSelection(SymbolInfo{"Group symbol", 8, {20, 0}}) == GroupResult::Done,
+              "symbol may contain an ordinary group");
+        Document two = state.GetDocument();
+        Document hidden = two;
+        hidden.layers.push_back(Layer{"Hidden", false, {}});
+        hidden.layers[1].elements.push_back(hidden.layers[0].elements.back());
+        hidden.layers[0].elements.pop_back();
+        state.Reset(hidden);
+        Check(state.SelectTouch({5, 0}, 0.1) && state.FinishSelection(), "select symbol with hidden reference");
+        auto hiddenItems = state.SelectedProperties();
+        std::get<Group>(hiddenItems[0].element.shape).symbol->reference = 8;
+        Check(state.ApplyProperties(hiddenItems) == PropertiesResult::Invalid, "hidden reference remains reserved");
+        state.Reset(two);
+        Check(state.SelectTouch({5, 0}, 0.1) && state.FinishSelection(), "select symbol for copy");
+        state.MoveClick({0, 0});
+        Check(state.CopyTo({10, 20}) == CopyResult::Done, "copy symbol definition");
+        const auto* copy = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(copy && copy->symbol && copy->symbol->reference == 1 && copy->symbol->hotspot.x == 13 &&
+              copy->symbol->hotspot.y == 24, "copy assigns unused reference and moves hotspot");
+        state.Undo();
+        Check(state.GetDocument().layers[0].elements.size() == 2, "undo copy restores symbols");
+        state.Redo();
+        Check(state.GetDocument().layers[0].elements.size() == 3, "redo copy restores reference");
+        state.Reset(created);
+        state.SelectTouch({5, 0}, 0.1); state.FinishSelection(); state.MoveClick({0, 0});
+        Check(state.MoveClick({10, 20}) == MoveResult::Done, "move symbol");
+        symbol = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(symbol && symbol->symbol && symbol->symbol->hotspot.x == 13 && symbol->symbol->hotspot.y == 24,
+              "move translates hotspot");
+        state.Undo();
+        state.SelectTouch({3, 4}, 0.1, true); state.FinishSelection(); state.MoveClick({0, 0});
+        Check(state.StretchTo({2, 1}) == RotateResult::Done, "stretch symbol hotspot");
+        symbol = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(symbol && symbol->symbol && symbol->symbol->hotspot.x == 5 && symbol->symbol->hotspot.y == 5,
+              "stretch moves only selected hotspot");
+        state.Reset(created);
+        Check(state.SelectTouch({5, 0}, 0.1) && state.FinishSelection(), "select symbol for mirror");
+        state.MoveClick({0, 0});
+        Check(state.MirrorTo({10, 0}) == CopyResult::Done, "mirror symbol");
+        copy = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(copy && copy->symbol && copy->symbol->reference == 1 && copy->symbol->hotspot.x == 3 &&
+              copy->symbol->hotspot.y == -4, "mirror transforms hotspot and assigns new reference");
+        state.Reset(created);
+        state.SelectTouch({5, 0}, 0.1); state.FinishSelection(); state.MoveClick({0, 0});
+        Check(state.RotateTo({0, 10}) == RotateResult::Done, "rotate symbol");
+        symbol = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(symbol && symbol->symbol && std::abs(symbol->symbol->hotspot.x + 4) < 1e-8 &&
+              std::abs(symbol->symbol->hotspot.y - 3) < 1e-8, "rotate hotspot");
+        state.Reset(created);
+        state.SelectTouch({5, 0}, 0.1); state.FinishSelection(); state.MoveClick({0, 0}); state.SetScaleBase({10, 0});
+        Check(state.ScaleTo({20, 0}) == RotateResult::Done, "scale symbol");
+        symbol = As<Group>(state.GetDocument().layers[0].elements.back());
+        Check(symbol && symbol->symbol && symbol->symbol->hotspot.x == 6 && symbol->symbol->hotspot.y == 8,
+              "scale hotspot");
+        state.Reset(two);
+        state.SelectTouch({5, 0}, 0.1); state.FinishSelection();
+        auto items = state.SelectedProperties();
+        std::get<Group>(items[0].element.shape).symbol->reference = 8;
+        Check(state.ApplyProperties(items) == PropertiesResult::Invalid && !state.IsModified(),
+              "properties cannot duplicate another reference");
+        std::get<Group>(items[0].element.shape).symbol->reference = 9;
+        std::get<Group>(items[0].element.shape).symbol->name = "Renamed";
+        Check(state.ApplyProperties(items) == PropertiesResult::Done, "properties update symbol metadata");
+        state.Undo();
+        Check(As<Group>(state.GetDocument().layers[0].elements[0])->symbol->reference == 7,
+              "undo metadata changes");
+        wxString path = wxFileName::CreateTempFileName("vector2-symbol"), error, svg;
+        Document loaded;
+        Check(SaveSvg(two, path, error) && LoadSvg(path, loaded, error) &&
+              SameElement(two.layers[0].elements[0], loaded.layers[0].elements[0]) &&
+              SameElement(two.layers[0].elements[1], loaded.layers[0].elements[1]), "symbol SVG round trip");
+        { wxFile file(path); Check(file.ReadAll(&svg), "read symbol SVG"); }
+        wxString duplicate = svg;
+        Check(duplicate.Replace("v2:symbol-ref=\"8\"", "v2:symbol-ref=\"7\"") == 1, "prepare duplicate fixture");
+        { wxFile file(path, wxFile::write); Check(file.Write(duplicate), "write duplicate symbol fixture"); }
+        loaded = created;
+        Check(!LoadSvg(path, loaded, error) && !error.empty() && loaded.layers[0].elements.size() == 2,
+              "duplicate SVG reference rejected without modifying document");
+        wxString partial = svg;
+        Check(partial.Replace("v2:symbol-ref=\"8\"", "") == 1, "prepare partial metadata fixture");
+        { wxFile file(path, wxFile::write); Check(file.Write(partial), "write partial symbol fixture"); }
+        Check(!LoadSvg(path, loaded, error) && !error.empty(), "partial symbol metadata rejected");
+        wxString nestedSvg = svg;
+        const auto start = nestedSvg.find("<g v2:symbol-name=");
+        const auto end = start == wxString::npos ? wxString::npos : nestedSvg.find("</g>", start);
+        Check(start != wxString::npos && end != wxString::npos, "locate symbol for nested SVG fixture");
+        if (start != wxString::npos && end != wxString::npos) {
+            nestedSvg.insert(end + 4, "</g>");
+            nestedSvg.insert(start, "<g>");
+            { wxFile file(path, wxFile::write); Check(file.Write(nestedSvg), "write nested symbol SVG fixture"); }
+            Check(!LoadSvg(path, loaded, error) && !error.empty(), "nested symbol SVG rejected");
+        }
+        Document invalid = created;
+        Group wrapper;
+        wrapper.children.push_back(invalid.layers[0].elements.back());
+        invalid.layers[0].elements.back() = Element{wrapper};
+        Check(!SaveSvg(invalid, path, error) && !error.empty(), "nested symbol rejected on save");
+        if (!path.empty()) wxRemoveFile(path);
+    }
+
+    {
+        using namespace vector2;
+        Document doc;
+        doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
         Group inner;
         inner.children.push_back(Element{Circle{{20, 20}, 5}});
         Group outer;

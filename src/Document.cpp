@@ -54,7 +54,8 @@ bool IsValidElement(const Element& element, int depth)
     if (const auto* arc = As<ThreePointArc>(element)) return ValidThreePointArc(*arc);
     if (const auto* text = As<Text>(element)) return ValidText(*text);
     const auto& group = std::get<Group>(element.shape);
-    if (group.children.empty() || depth >= MaxGroupDepth) return false;
+    if (group.children.empty() || depth >= MaxGroupDepth ||
+        (group.symbol && (depth != 0 || !ValidSymbolInfo(*group.symbol)))) return false;
     for (const auto& child : group.children) {
         if (!IsValidElement(child, depth + 1)) return false;
     }
@@ -76,6 +77,7 @@ bool IsValid(const Document& document)
         return false;
 
     if (document.layers.empty()) return false;
+    std::vector<int> references;
     for (std::size_t i = 0; i < document.layers.size(); ++i) {
         const auto& layer = document.layers[i];
         if (layer.name.empty()) return false;
@@ -84,6 +86,12 @@ bool IsValid(const Document& document)
         }
         for (const auto& element : layer.elements) {
             if (!IsValidElement(element, 0)) return false;
+            const auto* group = As<Group>(element);
+            if (group && group->symbol) {
+                const int ref = group->symbol->reference;
+                if (std::find(references.begin(), references.end(), ref) != references.end()) return false;
+                references.push_back(ref);
+            }
         }
     }
     return true;
@@ -114,6 +122,18 @@ bool ParseNumber(const wxString& text, double& value)
                                         value, std::chars_format::general);
     return result.ec == std::errc() && result.ptr == ascii.data() + ascii.size() &&
            std::isfinite(value);
+}
+
+bool ParseReference(const wxString& text, int& value)
+{
+    std::string ascii;
+    for (wxUniChar ch : text) {
+        if (ch.GetValue() < '0' || ch.GetValue() > '9') return false;
+        ascii.push_back(static_cast<char>(ch.GetValue()));
+    }
+    if (ascii.empty()) return false;
+    const auto result = std::from_chars(ascii.data(), ascii.data() + ascii.size(), value);
+    return result.ec == std::errc() && result.ptr == ascii.data() + ascii.size() && value > 0;
 }
 
 bool ParseMillimetres(const wxString& text, double& value)
@@ -332,7 +352,14 @@ void AppendElement(wxXmlNode* parent, const Element& element)
     } else {
         auto* node = new wxXmlNode(wxXML_ELEMENT_NODE, "g");
         parent->AddChild(node);
-        for (const auto& child : std::get<Group>(element.shape).children)
+        const auto& group = std::get<Group>(element.shape);
+        if (group.symbol) {
+            node->AddAttribute("v2:symbol-name", group.symbol->name);
+            node->AddAttribute("v2:symbol-ref", wxString::Format("%d", group.symbol->reference));
+            node->AddAttribute("v2:hot-x", FormatNumber(group.symbol->hotspot.x));
+            node->AddAttribute("v2:hot-y", FormatNumber(group.symbol->hotspot.y));
+        }
+        for (const auto& child : group.children)
             AppendElement(node, child);
     }
 }
@@ -344,10 +371,21 @@ bool ParseElements(const wxXmlNode* parent, std::vector<Element>& out, wxString&
             continue;
         if (node->GetType() != wxXML_ELEMENT_NODE)
             return Fail(error, "Unsupported SVG content.");
-        if (node->GetName() == "g" && HasOnlyAttributes(node, {})) {
+        if (node->GetName() == "g" && (HasOnlyAttributes(node, {}) ||
+            HasOnlyAttributes(node, {"v2:symbol-name", "v2:symbol-ref", "v2:hot-x", "v2:hot-y"}))) {
             if (depth >= MaxGroupDepth)
                 return Fail(error, "SVG groups are nested too deeply.");
             Group group;
+            if (node->HasAttribute("v2:symbol-name")) {
+                SymbolInfo symbol;
+                symbol.name = node->GetAttribute("v2:symbol-name");
+                if (depth != 0 || !ParseReference(node->GetAttribute("v2:symbol-ref"), symbol.reference) ||
+                    !ParseNumber(node->GetAttribute("v2:hot-x"), symbol.hotspot.x) ||
+                    !ParseNumber(node->GetAttribute("v2:hot-y"), symbol.hotspot.y))
+                    return Fail(error, "Invalid or nested SVG symbol definition.");
+                if (!ValidSymbolInfo(symbol)) return Fail(error, "Invalid SVG symbol metadata.");
+                group.symbol = symbol;
+            }
             if (!ParseElements(node, group.children, error, depth + 1))
                 return false;
             if (group.children.empty())
@@ -490,7 +528,7 @@ bool SaveSvg(const Document& document, const wxString& path, wxString& error)
 {
     error.clear();
     if (!IsValid(document))
-        return Fail(error, "Document has invalid page dimensions, scale, or coordinates.");
+        return Fail(error, "Document has invalid geometry, metadata, or duplicate symbol references.");
 
     wxXmlDocument xml;
     auto* root = new wxXmlNode(wxXML_ELEMENT_NODE, "svg");
@@ -572,6 +610,8 @@ bool LoadSvg(const wxString& path, Document& out, wxString& error)
     document.layers.clear();
     if (!ParseLayers(root, document.layers, error))
         return false;
+    if (!IsValid(document))
+        return Fail(error, "Invalid SVG geometry or duplicate symbol reference.");
     out = std::move(document);
     return true;
 }

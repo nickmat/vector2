@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -17,7 +18,7 @@ enum class MoveStage { BoxFirst, BoxSecond, From, To };
 enum class MoveResult { Accepted, Rejected, EmptySelection, Done };
 enum class CopyResult { Done, HiddenLayer, InvalidGeometry, NotReady };
 enum class RotateResult { Done, HiddenLayer, NoChange, InvalidGeometry, NotReady };
-enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep };
+enum class GroupResult { Done, NotEnoughElements, NoGroups, HiddenTarget, TooDeep, ContainsSymbol, InvalidSymbol, DuplicateReference };
 enum class DeleteResult { Done, HiddenLayer, EmptySelection };
 enum class BreakResult { Done, HiddenLayer, NoIntersection, InvalidLine, InvalidGeometry, NotReady };
 enum class PropertiesResult { Done, HiddenLayer, NoChange, Invalid, NotReady };
@@ -361,6 +362,14 @@ public:
             edit.afterLayers[before.layer][before.index] = after.element;
         }
         if (!changed) return PropertiesResult::NoChange;
+        std::vector<int> references;
+        for (const auto& layer : edit.afterLayers)
+            for (const auto& element : layer)
+                if (const auto* group = As<Group>(element); group && group->symbol) {
+                    const int ref = group->symbol->reference;
+                    if (std::find(references.begin(), references.end(), ref) != references.end()) return PropertiesResult::Invalid;
+                    references.push_back(ref);
+                }
         Push(std::move(edit));
         return hidden ? PropertiesResult::HiddenLayer : PropertiesResult::Done;
     }
@@ -391,8 +400,32 @@ public:
         return points;
     }
 
-    GroupResult GroupSelection() {
+    int NextSymbolReference() const {
+        std::vector<int> refs;
+        for (const auto& layer : document_.layers)
+            for (const auto& element : layer.elements)
+                if (const auto* group = As<Group>(element); group && group->symbol) refs.push_back(group->symbol->reference);
+        std::sort(refs.begin(), refs.end());
+        int result = 1;
+        for (int ref : refs) {
+            if (ref > result) break;
+            if (ref == result) {
+                if (result == std::numeric_limits<int>::max()) return 0;
+                ++result;
+            }
+        }
+        return result;
+    }
+
+    GroupResult GroupSelection(std::optional<SymbolInfo> symbol = {}) {
         if (!document_.layers[activeLayer_].visible) return GroupResult::HiddenTarget;
+        if (symbol && !ValidSymbolInfo(*symbol)) return GroupResult::InvalidSymbol;
+        if (symbol) {
+            for (const auto& layer : document_.layers)
+                for (const auto& element : layer.elements)
+                    if (const auto* group = As<Group>(element); group && group->symbol && group->symbol->reference == symbol->reference)
+                        return GroupResult::DuplicateReference;
+        }
         Edit edit{Edit::Kind::ReplaceElements};
         edit.beforeLayers.reserve(document_.layers.size());
         edit.afterLayers.resize(document_.layers.size());
@@ -403,6 +436,8 @@ public:
             for (const auto& element : document_.layers[layer].elements) {
                 const bool selected = ElementSelected(element, pointIndex);
                 if (selected) {
+                    const auto* existing = As<Group>(element);
+                    if (existing && existing->symbol) return GroupResult::ContainsSymbol;
                     if (GroupDepth(element) >= 64) return GroupResult::TooDeep;
                     edit.affectedLayers.push_back(layer);
                     group.children.push_back(element);
@@ -411,7 +446,8 @@ public:
                 }
             }
         }
-        if (group.children.size() < 2) return GroupResult::NotEnoughElements;
+        if (group.children.size() < (symbol ? 1u : 2u)) return GroupResult::NotEnoughElements;
+        group.symbol = std::move(symbol);
         edit.affectedLayers.push_back(activeLayer_);
         edit.afterLayers[activeLayer_].push_back(Element{std::move(group)});
         Push(std::move(edit));
@@ -832,6 +868,11 @@ private:
         edit.afterLayers.resize(document_.layers.size());
         std::size_t index = 0;
         bool hidden = false;
+        std::vector<int> used;
+        for (const auto& layer : document_.layers)
+            for (const auto& element : layer.elements)
+                if (const auto* group = As<Group>(element); group && group->symbol) used.push_back(group->symbol->reference);
+        int next = 1;
         for (std::size_t layer = 0; layer < document_.layers.size(); ++layer) {
             const auto& elements = document_.layers[layer].elements;
             edit.beforeLayers.push_back(elements);
@@ -839,6 +880,14 @@ private:
             for (const auto& element : elements) {
                 if (!ElementSelected(element, index)) continue;
                 Element copy = element;
+                if (auto* group = std::get_if<Group>(&copy.shape); group && group->symbol) {
+                    while (std::find(used.begin(), used.end(), next) != used.end()) {
+                        if (next == std::numeric_limits<int>::max()) return CopyResult::InvalidGeometry;
+                        ++next;
+                    }
+                    group->symbol->reference = next;
+                    used.push_back(next);
+                }
                 transform(copy);
                 if (!ValidElement(copy)) return CopyResult::InvalidGeometry;
                 edit.afterLayers[layer].push_back(std::move(copy));
@@ -876,6 +925,10 @@ private:
 
     static void ScaleElement(Element& element, Point centre, double factor) {
         if (auto* group = std::get_if<Group>(&element.shape)) {
+            if (group->symbol) {
+                auto& p = group->symbol->hotspot;
+                p = {centre.x + (p.x - centre.x) * factor, centre.y + (p.y - centre.y) * factor};
+            }
             for (auto& child : group->children) ScaleElement(child, centre, factor);
             return;
         }
@@ -904,6 +957,11 @@ private:
 
     static void MirrorElement(Element& element, Point origin, double a, double b) {
         if (auto* group = std::get_if<Group>(&element.shape)) {
+            if (group->symbol) {
+                auto& p = group->symbol->hotspot;
+                const double x = p.x - origin.x, y = p.y - origin.y;
+                p = {origin.x + a * x + b * y, origin.y + b * x - a * y};
+            }
             for (auto& child : group->children) MirrorElement(child, origin, a, b);
             return;
         }
@@ -926,6 +984,11 @@ private:
 
     static void RotateElement(Element& element, Point centre, double c, double s, double angle) {
         if (auto* group = std::get_if<Group>(&element.shape)) {
+            if (group->symbol) {
+                auto& p = group->symbol->hotspot;
+                const double x = p.x - centre.x, y = p.y - centre.y;
+                p = {centre.x + x * c - y * s, centre.y + x * s + y * c};
+            }
             for (auto& child : group->children) RotateElement(child, centre, c, s, angle);
             return;
         }

@@ -44,6 +44,7 @@ enum {
     ID_Break,
     ID_Mirror,
     ID_Group,
+    ID_CreateSymbol,
     ID_Ungroup,
     ID_Delete,
     ID_ViewMode,
@@ -567,6 +568,7 @@ MainFrame::MainFrame()
     edit->AppendCheckItem(ID_Break, "Brea&k\tShift+B");
     edit->AppendCheckItem(ID_Mirror, "Mi&rror\tShift+M");
     edit->AppendCheckItem(ID_Group, "&Group\tG");
+    edit->AppendCheckItem(ID_CreateSymbol, "Create symbol");
     edit->AppendCheckItem(ID_Ungroup, "&Ungroup\tShift+G");
     edit->AppendCheckItem(ID_Delete, "&Delete\tD");
     edit->AppendCheckItem(ID_Properties, "&Properties\tCtrl+I");
@@ -761,6 +763,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Break); }, ID_Break);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Group); }, ID_Group);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Symbol); }, ID_CreateSymbol);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Delete); }, ID_Delete);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { SetMode(Mode::Properties); }, ID_Properties);
@@ -805,6 +808,7 @@ MainFrame::MainFrame()
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Break); }, ID_Break);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Mirror); }, ID_Mirror);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Group); }, ID_Group);
+    Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Symbol); }, ID_CreateSymbol);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Ungroup); }, ID_Ungroup);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Delete); }, ID_Delete);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Check(mode_ == Mode::Properties); }, ID_Properties);
@@ -1032,6 +1036,10 @@ void MainFrame::UpdateInformation() {
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Group: click to create the group. Esc cancels."
                 : "Group: click objects; double-click an object or empty space to finish, or use a box. Esc cancels.")
+        : IsSymbolMode()
+            ? (state_.GetMoveStage() == vector2::MoveStage::From
+                ? "Create symbol: choose the hotspot. Esc cancels."
+                : "Create symbol: select objects; double-click to finish, or use a box. Esc cancels.")
         : IsUngroupMode()
             ? (state_.GetMoveStage() == vector2::MoveStage::From
                 ? "Ungroup: click to release the selected groups. Esc cancels."
@@ -1557,7 +1565,7 @@ void DrawingCanvas::OnPaint(wxPaintEvent&) {
     vector2::DrawGrid(*gc, frame_->GetGridMode(), size.x, size.y, offsetX_, offsetY_,
                       pixelsPerUnit_, FromDIP(2));
     vector2::DrawDocumentElements(*gc, frame_->State(), frame_->IsMoveMode() || frame_->IsCopyMode(),
-                                  frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode() || frame_->IsBreakMode(), candidate_,
+                                  frame_->IsGroupMode() || frame_->IsSymbolMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode() || frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsStretchMode() || frame_->IsBreakMode(), candidate_,
                                   offsetX_, offsetY_, pixelsPerUnit_, frame_->IsRotateMode(), frame_->IsMirrorMode(), frame_->IsScaleMode(), frame_->IsStretchMode());
     if ((frame_->IsRotateMode() || frame_->IsMirrorMode() || frame_->IsScaleMode() || frame_->IsBreakMode()) && frame_->State().MoveFrom() && candidate_)
         vector2::DrawRotationGuide(*gc, *frame_->State().MoveFrom(), *candidate_, offsetX_, offsetY_, pixelsPerUnit_);
@@ -1641,6 +1649,9 @@ void DrawingCanvas::CompleteGrouping() {
     case vector2::GroupResult::NoGroups: frame_->SetNotice("The selection contains no groups."); break;
     case vector2::GroupResult::HiddenTarget: frame_->SetNotice("Show the active layer, then click to create the group."); break;
     case vector2::GroupResult::TooDeep: frame_->SetNotice("Grouping would exceed the maximum group depth."); break;
+    case vector2::GroupResult::ContainsSymbol: frame_->SetNotice("Symbol definitions cannot be placed inside groups or other symbols."); break;
+    case vector2::GroupResult::InvalidSymbol: frame_->SetNotice("Invalid symbol metadata."); break;
+    case vector2::GroupResult::DuplicateReference: frame_->SetNotice("Symbol reference is already in use."); break;
     }
     if (result != vector2::GroupResult::Done && result != vector2::GroupResult::HiddenTarget)
         frame_->State().Cancel();
@@ -1677,16 +1688,55 @@ void DrawingCanvas::OnLeftDown(wxMouseEvent& event) {
     jumpLocked_ = false;
     frame_->SetNotice({});
     if (frame_->IsSelectionMode()) {
-        if ((frame_->IsGroupMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode()) &&
+        if ((frame_->IsGroupMode() || frame_->IsSymbolMode() || frame_->IsUngroupMode() || frame_->IsDeleteMode() || frame_->IsPropertiesMode()) &&
             frame_->State().GetMoveStage() == vector2::MoveStage::From) {
-            if (frame_->IsPropertiesMode()) {
+            if (frame_->IsSymbolMode()) {
+                const vector2::Point hotspot = *candidate_;
+                wxDialog dialog(frame_, wxID_ANY, "Create symbol");
+                auto* layout = new wxBoxSizer(wxVERTICAL);
+                auto* fields = new wxFlexGridSizer(2, 5, 8);
+                fields->AddGrowableCol(1, 1);
+                fields->Add(new wxStaticText(&dialog, wxID_ANY, "Name:"), 0, wxALIGN_CENTER_VERTICAL);
+                auto* name = new wxTextCtrl(&dialog, wxID_ANY);
+                name->SetName("symbol-name");
+                fields->Add(name, 1, wxEXPAND);
+                fields->Add(new wxStaticText(&dialog, wxID_ANY, "Reference:"), 0, wxALIGN_CENTER_VERTICAL);
+                auto* ref = new wxTextCtrl(&dialog, wxID_ANY, wxString::Format("%d", frame_->State().NextSymbolReference()));
+                ref->SetName("symbol-reference");
+                fields->Add(ref, 1, wxEXPAND);
+                layout->Add(fields, 0, wxEXPAND | wxALL, 10);
+                layout->Add(dialog.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 10);
+                dialog.SetSizerAndFit(layout);
+                dialog.Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+                    long number;
+                    if (!ref->GetValue().ToLong(&number) || number <= 0 || number > std::numeric_limits<int>::max() ||
+                        !vector2::ValidSymbolInfo({name->GetValue(), static_cast<int>(number), hotspot})) {
+                        wxMessageBox("Enter a name and a positive reference number.", "Invalid symbol", wxOK | wxICON_WARNING, &dialog);
+                        return;
+                    }
+                    const auto result = frame_->State().GroupSelection(vector2::SymbolInfo{name->GetValue(), static_cast<int>(number), hotspot});
+                    if (result != vector2::GroupResult::Done) {
+                        const char* message = result == vector2::GroupResult::DuplicateReference ? "That reference is already in use."
+                            : result == vector2::GroupResult::ContainsSymbol ? "Symbol definitions cannot be nested."
+                            : result == vector2::GroupResult::HiddenTarget ? "Show the active layer first."
+                            : result == vector2::GroupResult::TooDeep ? "The selection is nested too deeply."
+                            : "Select at least one valid element.";
+                        wxMessageBox(message, "Cannot create symbol", wxOK | wxICON_WARNING, &dialog);
+                        return;
+                    }
+                    frame_->State().SetLastPoint(hotspot);
+                    dialog.EndModal(wxID_OK);
+                }, wxID_OK);
+                if (dialog.ShowModal() == wxID_OK) frame_->SetNotice("Symbol created.");
+                else frame_->SetNotice("Symbol creation cancelled; selection retained.");
+            } else if (frame_->IsPropertiesMode()) {
                 auto items = frame_->State().SelectedProperties();
                 if (vector2::ShowProperties(frame_, items, MeasureText)) {
                     switch (frame_->State().ApplyProperties(items)) {
                     case vector2::PropertiesResult::Done: frame_->SetNotice("Properties updated."); break;
                     case vector2::PropertiesResult::HiddenLayer: frame_->SetNotice("Properties updated, including objects on a hidden layer."); break;
                     case vector2::PropertiesResult::NoChange: frame_->SetNotice("No properties changed."); break;
-                    case vector2::PropertiesResult::Invalid: frame_->SetNotice("Cannot apply invalid properties."); break;
+                    case vector2::PropertiesResult::Invalid: frame_->SetNotice("Cannot apply invalid properties or duplicate symbol references."); break;
                     case vector2::PropertiesResult::NotReady: frame_->SetNotice("No selection available for properties."); break;
                     }
                 } else {

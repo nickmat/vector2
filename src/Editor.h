@@ -78,14 +78,15 @@ public:
     bool IsBreakMode() const { return mode_ == Mode::Break; }
     bool IsMirrorMode() const { return mode_ == Mode::Mirror; }
     bool IsGroupMode() const { return mode_ == Mode::Group; }
+    bool IsSymbolMode() const { return mode_ == Mode::Symbol; }
     bool IsUngroupMode() const { return mode_ == Mode::Ungroup; }
     bool IsDeleteMode() const { return mode_ == Mode::Delete; }
     bool IsPropertiesMode() const { return mode_ == Mode::Properties; }
-    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsStretchMode() || IsBreakMode() || IsMirrorMode() || IsGroupMode() || IsUngroupMode() || IsDeleteMode() || IsPropertiesMode(); }
+    bool IsSelectionMode() const { return IsMoveMode() || IsCopyMode() || IsRotateMode() || IsScaleMode() || IsStretchMode() || IsBreakMode() || IsMirrorMode() || IsGroupMode() || IsSymbolMode() || IsUngroupMode() || IsDeleteMode() || IsPropertiesMode(); }
     vector2::GridMode GetGridMode() const { return gridMode_; }
 
 private:
-    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Ungroup, Delete, Properties };
+    enum class Mode { View, Line, Polyline, Polygon, Box, Circle, CentreArc, Quadrant, ThreePointArc, Text, Move, Copy, Rotate, Scale, Stretch, Break, Mirror, Group, Symbol, Ungroup, Delete, Properties };
     void SetMode(Mode mode);
     void ChooseTextFont();
     void ChooseJumpArea();

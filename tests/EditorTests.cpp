@@ -459,6 +459,50 @@ int main(int argc, char** argv) {
     }
     Check(canvas != nullptr, "find drawing canvas");
     if (canvas) {
+        using namespace vector2;
+        Document doc;
+        doc.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        frame->State().Reset(doc);
+        const int symbolId = frame->GetMenuBar()->FindMenuItem("Edit", "Create symbol");
+        Check(symbolId != wxNOT_FOUND, "create symbol menu available");
+        wxCommandEvent symbolMode(wxEVT_MENU, symbolId);
+        frame->GetEventHandler()->ProcessEvent(symbolMode);
+        Check(frame->IsSymbolMode() && frame->State().SelectTouch({5, 0}, 0.1) && frame->State().FinishSelection(),
+              "symbol tool selects a single element");
+        RunJump(canvas, JumpKind::Absolute, "3.25", "4.5");
+        wxTheApp->CallAfter([&] {
+            auto* name = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("symbol-name", frame));
+            auto* ref = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("symbol-reference", frame));
+            Check(name && ref && ref->GetValue() == "1", "symbol dialog suggests an available reference");
+            if (!name || !ref) return;
+            name->SetValue("Door");
+            ref->SetValue("12");
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(name)->GetEventHandler()->ProcessEvent(ok);
+        });
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* group = As<Group>(frame->State().GetDocument().layers[0].elements[0]);
+        Check(group && group->symbol && group->symbol->name == "Door" && group->symbol->reference == 12 &&
+              group->symbol->hotspot.x == 3.25 && group->symbol->hotspot.y == 4.5,
+              "symbol dialog preserves exact jumped hotspot");
+        std::vector<PropertyItem> items{{0, 0, "Layer 1", frame->State().GetDocument().layers[0].elements[0]}};
+        wxTheApp->CallAfter([&] {
+            auto* name = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("Name", frame));
+            auto* x = dynamic_cast<wxTextCtrl*>(wxWindow::FindWindowByName("Hotspot X", frame));
+            Check(name && x, "symbol metadata properties available");
+            if (!name || !x) return;
+            name->SetValue("Window"); x->SetValue("6");
+            wxCommandEvent ok(wxEVT_BUTTON, wxID_OK);
+            wxGetTopLevelParent(name)->GetEventHandler()->ProcessEvent(ok);
+        });
+        Check(ShowProperties(frame, items, [](Text&) { return true; }) &&
+              As<Group>(items[0].element)->symbol->name == "Window" &&
+              As<Group>(items[0].element)->symbol->hotspot.x == 6, "edit symbol metadata properties");
+        frame->State().Reset();
+        wxCommandEvent viewMode(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
+        frame->GetEventHandler()->ProcessEvent(viewMode);
+    }
+    if (canvas) {
         const int viewTool = frame->GetMenuBar()->FindMenuItem("View", "View mode");
         const int drawingTool = frame->GetMenuBar()->FindMenuItem("Draw", "Line");
         const int editingTool = frame->GetMenuBar()->FindMenuItem("Edit", "Move");
