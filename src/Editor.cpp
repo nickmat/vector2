@@ -69,6 +69,7 @@ enum {
     ID_JumpNearestIntersection,
     ID_JumpNearestCentre,
     ID_JumpNearestQuadrant,
+    ID_JumpNearestPerpendicular,
     ID_JumpArea
 };
 constexpr double MinZoom = 0.001;
@@ -1240,6 +1241,7 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Intersection); }, ID_JumpNearestIntersection);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Centre); }, ID_JumpNearestCentre);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Quadrant); }, ID_JumpNearestQuadrant);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Perpendicular); }, ID_JumpNearestPerpendicular);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1319,11 +1321,13 @@ std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
     nearest->Append(ID_JumpNearestIntersection, "Intersect");
     nearest->Append(ID_JumpNearestCentre, "Centre");
     nearest->Append(ID_JumpNearestQuadrant, "Quadrant");
+    nearest->Append(ID_JumpNearestPerpendicular, "Perpendicular to last");
     nearest->Enable(ID_JumpNearestEndpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestMidpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestIntersection, hasCurrent);
     nearest->Enable(ID_JumpNearestCentre, hasCurrent);
     nearest->Enable(ID_JumpNearestQuadrant, hasCurrent);
+    nearest->Enable(ID_JumpNearestPerpendicular, hasCurrent && hasLast);
     menu->AppendSubMenu(nearest, "Jump nearest");
     return menu;
 }
@@ -1398,19 +1402,25 @@ void DrawingCanvas::JumpNearest(vector2::NearestKind kind) {
         frame_->SetNotice("No current point is available for this jump.");
         return;
     }
+    const auto last = frame_->State().LastPoint();
+    if (kind == vector2::NearestKind::Perpendicular && !last) {
+        frame_->SetNotice("No last point is available for this jump.");
+        return;
+    }
     const auto& document = frame_->State().GetDocument();
     const double width = frame_->JumpArea() * document.drawingScale;
     if (!vector2::ValidJumpAreaWidth(width)) {
         frame_->SetNotice("The jump area is outside the supported range at this drawing scale.");
         return;
     }
-    const auto target = vector2::NearestPoint(document, *candidate_, width, kind);
+    const auto target = vector2::NearestPoint(document, *candidate_, width, kind, last);
     if (!target) {
         frame_->SetNotice(kind == vector2::NearestKind::Endpoint ? "No endpoint found in the jump area."
             : kind == vector2::NearestKind::Midpoint ? "No midpoint found in the jump area."
             : kind == vector2::NearestKind::Intersection ? "No intersection found in the jump area."
             : kind == vector2::NearestKind::Centre ? "No centre found in the jump area."
-            : "No quadrant point found in the jump area.");
+            : kind == vector2::NearestKind::Quadrant ? "No quadrant point found in the jump area."
+            : "No perpendicular point found in the jump area.");
         return;
     }
     SetJumpPoint(*target);

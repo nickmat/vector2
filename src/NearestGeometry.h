@@ -14,7 +14,7 @@ inline bool ValidJumpAreaWidth(double width) {
     return std::isfinite(width) && width > 0 && width / 2 > 0;
 }
 
-enum class NearestKind { Endpoint, Midpoint, Intersection, Centre, Quadrant };
+enum class NearestKind { Endpoint, Midpoint, Intersection, Centre, Quadrant, Perpendicular };
 
 inline double MidCoordinate(double a, double b) {
     return std::signbit(a) != std::signbit(b) ? (a + b) / 2 : a + (b - a) / 2;
@@ -40,8 +40,10 @@ inline std::optional<Point> SegmentIntersection(Point a, Point b, Point c, Point
     return FinitePoint(point) ? std::optional<Point>{point} : std::nullopt;
 }
 
-inline std::optional<Point> NearestPoint(const Document& document, Point current, double areaWidth, NearestKind kind) {
-    if (!FinitePoint(current) || !ValidJumpAreaWidth(areaWidth)) return {};
+inline std::optional<Point> NearestPoint(const Document& document, Point current, double areaWidth, NearestKind kind,
+                                         std::optional<Point> last = {}) {
+    if (!FinitePoint(current) || !ValidJumpAreaWidth(areaWidth) ||
+        (kind == NearestKind::Perpendicular && (!last || !FinitePoint(*last)))) return {};
     const double half = areaWidth / 2;
     double best = std::numeric_limits<double>::infinity();
     double bestScaled = std::numeric_limits<double>::infinity();
@@ -61,6 +63,17 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
         if (!FinitePoint(a) || !FinitePoint(b)) return;
         if (kind == NearestKind::Midpoint) {
             consider({MidCoordinate(a.x, b.x), MidCoordinate(a.y, b.y)});
+        } else if (kind == NearestKind::Perpendicular) {
+            const double dx = b.x - a.x, dy = b.y - a.y;
+            const double qx = last->x - a.x, qy = last->y - a.y;
+            const double scale = std::max({std::abs(dx), std::abs(dy), std::abs(qx), std::abs(qy)});
+            if (!std::isfinite(scale) || scale == 0) return;
+            const double x = dx / scale, y = dy / scale;
+            const double denominator = x * x + y * y;
+            if (denominator == 0) return;
+            const double t = ((qx / scale) * x + (qy / scale) * y) / denominator;
+            if (std::isfinite(t) && t >= 0 && t <= 1)
+                consider({a.x * (1 - t) + b.x * t, a.y * (1 - t) + b.y * t});
         } else if (kind == NearestKind::Intersection &&
                    std::min(a.x, b.x) <= current.x + half && std::max(a.x, b.x) >= current.x - half &&
                    std::min(a.y, b.y) <= current.y + half && std::max(a.y, b.y) >= current.y - half) {
@@ -87,6 +100,19 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
                 if (!arc || ArcContainsAngle(*arc, angle) ||
                     std::abs(std::remainder(angle - arc->start, ArcTurn)) <= 1e-12) consider(points[i]);
             }
+        } else if (kind == NearestKind::Perpendicular) {
+            const double dx = last->x - centre.x, dy = last->y - centre.y;
+            const double scale = std::max(std::abs(dx), std::abs(dy));
+            if (!std::isfinite(scale) || scale == 0) return;
+            const double x = dx / scale, y = dy / scale;
+            const double length = std::hypot(x, y);
+            const double ux = x / length, uy = y / length;
+            for (double sign : {1.0, -1.0}) {
+                const double angle = std::atan2(sign * uy, sign * ux);
+                if (!arc || ArcContainsAngle(*arc, angle) ||
+                    std::abs(std::remainder(angle - arc->start, ArcTurn)) <= 1e-12)
+                    consider({centre.x + sign * radius * ux, centre.y + sign * radius * uy});
+            }
         }
     };
     std::function<void(const Element&)> visit = [&](const Element& element) {
@@ -112,9 +138,13 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
         } else if (const auto* arc = As<ThreePointArc>(element)) {
             if (kind == NearestKind::Endpoint) {
                 if (ValidThreePointArc(*arc)) { consider(arc->start); consider(arc->end); }
-            } else if (kind == NearestKind::Centre || kind == NearestKind::Quadrant) {
+            } else if (kind == NearestKind::Centre || kind == NearestKind::Quadrant || kind == NearestKind::Perpendicular) {
                 const auto geometry = Geometry(*arc);
                 if (geometry) curve(geometry->centre, geometry->radius, &*geometry);
+                else if (kind == NearestKind::Perpendicular && ValidThreePointArc(*arc)) {
+                    segment(arc->start, arc->middle);
+                    segment(arc->middle, arc->end);
+                }
             }
         }
     };

@@ -278,6 +278,61 @@ int main() {
               "centre and quadrant reject invalid search inputs");
     }
 
+    {
+        using namespace vector2;
+        const auto perpendicular = [](const Document& doc, Point current, double width, std::optional<Point> last) {
+            return NearestPoint(doc, current, width, NearestKind::Perpendicular, last);
+        };
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document lines;
+        lines.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Check(close(perpendicular(lines, {5, 0}, 2, Point{5, 7}), 5, 0), "perpendicular projects to line segment");
+        Check(close(perpendicular(lines, {0, 0}, 2, Point{0, 7}), 0, 0), "perpendicular includes segment endpoints");
+        Check(!perpendicular(lines, {10, 0}, 10, Point{11, 7}), "perpendicular excludes line extensions");
+        Check(close(perpendicular(lines, {0, -5}, 10, Point{5, 7}), 5, 0) &&
+              !perpendicular(lines, {0, -5}, 9.99, Point{5, 7}), "perpendicular uses inclusive square area");
+        lines.layers[0].elements = {Element{vector2::Polyline{{{-10, 0}, {0, 0}, {0, 10}}}},
+                                   Element{vector2::Polygon{{{20, 0}, {30, 0}, {30, 10}}}}};
+        Check(close(perpendicular(lines, {-5, 0}, 2, Point{-5, 4}), -5, 0) &&
+              close(perpendicular(lines, {0, 4}, 2, Point{-5, 4}), 0, 4), "perpendicular searches polyline segments");
+        Check(close(perpendicular(lines, {25, 5}, 2, Point{20, 10}), 25, 5), "perpendicular searches polygon closing edge");
+        Document circle;
+        circle.layers[0].elements.push_back(Element{Circle{{10, 20}, 5}});
+        Check(close(perpendicular(circle, {15, 20}, 2, Point{30, 20}), 15, 20) &&
+              close(perpendicular(circle, {5, 20}, 2, Point{30, 20}), 5, 20), "circle normals include both sides of translated centre");
+        Check(close(perpendicular(circle, {5, 20}, 2, Point{12, 20}), 5, 20), "circle normals work from inside");
+        Check(close(perpendicular(circle, {13, 24}, 2, Point{16, 28}), 13, 24), "circle normal uses radial direction");
+        Check(close(perpendicular(circle, {7, 20}, 30, Point{30, 20}), 5, 20),
+              "nearest normal is chosen by current point rather than distance from last");
+        Check(!perpendicular(circle, {15, 20}, 2, Point{10, 20}), "normal from circle centre is undefined");
+        circle.layers[0].elements.push_back(Element{Line{{9, 21}, {11, 21}}});
+        Check(close(perpendicular(circle, {10, 21}, 2, Point{10, 20}), 10, 21),
+              "undefined circle normal does not prevent other valid targets");
+        Document arcs;
+        arcs.layers[0].elements.push_back(Element{CentreArc{{0, 0}, {10, 0}, {0, 10}}});
+        Check(close(perpendicular(arcs, {10, 0}, 2, Point{20, 0}), 10, 0), "perpendicular includes arc endpoint");
+        Check(!perpendicular(arcs, {-10, 0}, 2, Point{20, 0}), "perpendicular excludes normal outside arc sweep");
+        arcs.layers[0].elements = {Element{ThreePointArc{{10, 0}, {-10, 0}, {0, -10}}}};
+        Check(close(perpendicular(arcs, {0, -10}, 2, Point{0, 20}), 0, -10) &&
+              !perpendicular(arcs, {0, 10}, 2, Point{0, 20}), "normal respects reverse three-point arc sweep");
+        arcs.layers[0].elements = {Element{ThreePointArc{{-10, 0}, {10, 0}, {0, 0}}}};
+        Check(close(perpendicular(arcs, {5, 0}, 2, Point{5, 5}), 5, 0), "straight three-point arc projects to drawn segments");
+        Document grouped;
+        Group inner;
+        inner.children.push_back(Element{Line{{-30, -20}, {-10, -20}}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        grouped.layers[0].elements.push_back(Element{outer});
+        grouped.layers.push_back(Layer{"hidden", false, {Element{Line{{-30, -19}, {-10, -19}}}}});
+        Check(close(perpendicular(grouped, {-20, -19}, 10, Point{-20, -10}), -20, -20), "normal searches visible nested groups outside page");
+        grouped.layers[0].visible = false;
+        Check(!perpendicular(grouped, {-20, -19}, 10, Point{-20, -10}), "normal excludes hidden layers");
+        Check(!perpendicular(lines, {0, 0}, 10, {}) && !perpendicular(lines, {0, 0}, 0, Point{1, 1}) &&
+              !perpendicular(lines, {0, 0}, 10, Point{std::numeric_limits<double>::infinity(), 0}), "normal requires valid last point and area");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");

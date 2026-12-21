@@ -1980,6 +1980,7 @@ int main(int argc, char** argv) {
         const int intersectionId = nearestMenu->FindItem("Intersect");
         const int centreId = nearestMenu->FindItem("Centre");
         const int quadrantId = nearestMenu->FindItem("Quadrant");
+        const int perpendicularId = nearestMenu->FindItem("Perpendicular to last");
         Check(nearestId != wxNOT_FOUND && !nearestMenu->IsEnabled(nearestId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(nearestId), "nearest endpoint requires current point");
         Check(midpointId != wxNOT_FOUND && !nearestMenu->IsEnabled(midpointId) &&
@@ -1990,6 +1991,13 @@ int main(int argc, char** argv) {
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(centreId), "nearest centre requires current point");
         Check(quadrantId != wxNOT_FOUND && !nearestMenu->IsEnabled(quadrantId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(quadrantId), "nearest quadrant requires current point");
+        auto currentOnlyMenu = CreateJumpMenu(true, false);
+        auto lastOnlyMenu = CreateJumpMenu(false, true);
+        Check(perpendicularId != wxNOT_FOUND && !nearestMenu->IsEnabled(perpendicularId) &&
+              !currentOnlyMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(perpendicularId) &&
+              !lastOnlyMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(perpendicularId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(perpendicularId),
+              "perpendicular requires both current and last points");
         frame->State().Reset();
         wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
         frame->GetEventHandler()->ProcessEvent(view);
@@ -2188,6 +2196,31 @@ int main(int argc, char** argv) {
         const auto* quadrantLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
         Check(quadrantLine && quadrantLine->end.x == 12.25 && quadrantLine->end.y == 2.5,
               "fixed quadrant jump completes active line");
+
+        Document perpendicularDoc;
+        perpendicularDoc.drawingScale = 2;
+        perpendicularDoc.layers[0].elements.push_back(Element{Circle{{10.25, 2.5}, 3}});
+        frame->State().Reset(perpendicularDoc);
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "0.25", "2.5");
+        wxCommandEvent perpendicularEvent(wxEVT_MENU, perpendicularId);
+        canvas->GetEventHandler()->ProcessEvent(perpendicularEvent);
+        Check(close(canvas->Candidate(), 0.25, 2.5) && !frame->State().LastPoint() && !frame->State().IsModified(),
+              "perpendicular without last preserves current and document");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "100", "100");
+        canvas->GetEventHandler()->ProcessEvent(perpendicularEvent);
+        Check(close(canvas->Candidate(), 100, 100) && close(frame->State().PendingPoint(), 0.25, 2.5) && !frame->State().IsModified(),
+              "missing perpendicular preserves current and active operation");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        canvas->GetEventHandler()->ProcessEvent(perpendicularEvent);
+        Check(close(canvas->Candidate(), 7.25, 2.5) && close(frame->State().PendingPoint(), 0.25, 2.5) && !frame->State().IsModified(),
+              "perpendicular uses last, scaled area, and bypasses snap without editing");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* perpendicularLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
+        Check(perpendicularLine && perpendicularLine->end.x == 7.25 && perpendicularLine->end.y == 2.5,
+              "fixed perpendicular jump completes active line");
     }
     frame->State().Reset();
     frame->Destroy();
