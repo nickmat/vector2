@@ -333,6 +333,64 @@ int main() {
               !perpendicular(lines, {0, 0}, 10, Point{std::numeric_limits<double>::infinity(), 0}), "normal requires valid last point and area");
     }
 
+    {
+        using namespace vector2;
+        const auto tangent = [](const Document& doc, Point current, double width, std::optional<Point> last) {
+            return NearestPoint(doc, current, width, NearestKind::Tangent, last);
+        };
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document circle;
+        circle.layers[0].elements.push_back(Element{Circle{{10, 20}, 5}});
+        const double tx = 10 + 25.0 / 13, ty = 60.0 / 13;
+        Check(close(tangent(circle, {tx, 20 + ty}, 2, Point{23, 20}), tx, 20 + ty) &&
+              close(tangent(circle, {tx, 20 - ty}, 2, Point{23, 20}), tx, 20 - ty),
+              "both tangent points of translated circle are selectable");
+        Check(close(tangent(circle, {tx, 20 - ty}, 30, Point{23, 20}), tx, 20 - ty),
+              "tangent selects closest point to current rather than last");
+        const Point rotatedLast{16, 28};
+        const auto rotated = tangent(circle, {10, 25}, 30, rotatedLast);
+        Check(rotated && std::abs(std::hypot(rotated->x - 10, rotated->y - 20) - 5) < 1e-8 &&
+              std::abs((rotated->x - 10) * (rotatedLast.x - rotated->x) +
+                       (rotated->y - 20) * (rotatedLast.y - rotated->y)) < 1e-8,
+              "oblique tangent lies on circle and meets its radius at right angles");
+        Check(close(tangent(circle, {15, 20}, 2, Point{15, 20}), 15, 20) &&
+              close(tangent(circle, {13, 24}, 2, Point{13, 24}), 13, 24), "last on circle has one contact point");
+        Check(!tangent(circle, {15, 20}, 20, Point{14, 20}) && !tangent(circle, {15, 20}, 20, Point{10, 20}),
+              "last inside circle has no tangent");
+        Check(!tangent(circle, {tx + 2, 20 + ty}, 1, Point{23, 20}) &&
+              !tangent(circle, {tx, 20 + ty}, 2, {}) &&
+              !tangent(circle, {tx, 20 + ty}, 0, Point{23, 20}) &&
+              !tangent(circle, {tx, 20 + ty}, 2, Point{std::numeric_limits<double>::infinity(), 0}),
+              "tangent respects jump area and rejects missing or invalid last");
+        Document arcs;
+        arcs.layers[0].elements.push_back(Element{CentreArc{{0, 0}, {5, 0}, {0, 5}}});
+        Check(close(tangent(arcs, {25.0 / 13, 60.0 / 13}, 1, Point{13, 0}), 25.0 / 13, 60.0 / 13) &&
+              !tangent(arcs, {25.0 / 13, -60.0 / 13}, 1, Point{13, 0}), "centre arc restricts tangents to its sweep");
+        Check(close(tangent(arcs, {5, 0}, 1, Point{5, 0}), 5, 0), "tangent at arc endpoint is included");
+        arcs.layers[0].elements = {Element{ThreePointArc{{5, 0}, {-5, 0}, {0, -5}}}};
+        Check(close(tangent(arcs, {25.0 / 13, -60.0 / 13}, 1, Point{13, 0}), 25.0 / 13, -60.0 / 13) &&
+              !tangent(arcs, {25.0 / 13, 60.0 / 13}, 1, Point{13, 0}), "three-point arc respects reverse sweep");
+        arcs.layers[0].elements = {Element{ThreePointArc{{-5, 0}, {5, 0}, {0, 0}}}};
+        Check(!tangent(arcs, {0, 0}, 20, Point{13, 0}), "collinear three-point arc has no circular tangent");
+        Document grouped;
+        Group inner;
+        inner.children.push_back(Element{Circle{{-20, -20}, 5}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        grouped.layers[0].elements.push_back(Element{outer});
+        grouped.layers.push_back(Layer{"hidden", false, {Element{Circle{{-19, -20}, 5}}}});
+        Check(close(tangent(grouped, {-20 + 25.0 / 13, -20 + 60.0 / 13}, 2, Point{-7, -20}),
+                    -20 + 25.0 / 13, -20 + 60.0 / 13), "tangent searches nested visible groups outside page");
+        grouped.layers[0].visible = false;
+        Check(!tangent(grouped, {-20 + 25.0 / 13, -20 + 60.0 / 13}, 0.1, Point{-7, -20}),
+              "tangent ignores hidden layers");
+        Document line;
+        line.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Check(!tangent(line, {5, 0}, 20, Point{5, 10}), "lines have no circular tangent targets");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");

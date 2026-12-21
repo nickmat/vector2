@@ -70,6 +70,7 @@ enum {
     ID_JumpNearestCentre,
     ID_JumpNearestQuadrant,
     ID_JumpNearestPerpendicular,
+    ID_JumpNearestTangent,
     ID_JumpArea
 };
 constexpr double MinZoom = 0.001;
@@ -1242,6 +1243,7 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Centre); }, ID_JumpNearestCentre);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Quadrant); }, ID_JumpNearestQuadrant);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Perpendicular); }, ID_JumpNearestPerpendicular);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Tangent); }, ID_JumpNearestTangent);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1322,12 +1324,14 @@ std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
     nearest->Append(ID_JumpNearestCentre, "Centre");
     nearest->Append(ID_JumpNearestQuadrant, "Quadrant");
     nearest->Append(ID_JumpNearestPerpendicular, "Perpendicular to last");
+    nearest->Append(ID_JumpNearestTangent, "Tangent from last");
     nearest->Enable(ID_JumpNearestEndpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestMidpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestIntersection, hasCurrent);
     nearest->Enable(ID_JumpNearestCentre, hasCurrent);
     nearest->Enable(ID_JumpNearestQuadrant, hasCurrent);
     nearest->Enable(ID_JumpNearestPerpendicular, hasCurrent && hasLast);
+    nearest->Enable(ID_JumpNearestTangent, hasCurrent && hasLast);
     menu->AppendSubMenu(nearest, "Jump nearest");
     return menu;
 }
@@ -1403,7 +1407,7 @@ void DrawingCanvas::JumpNearest(vector2::NearestKind kind) {
         return;
     }
     const auto last = frame_->State().LastPoint();
-    if (kind == vector2::NearestKind::Perpendicular && !last) {
+    if ((kind == vector2::NearestKind::Perpendicular || kind == vector2::NearestKind::Tangent) && !last) {
         frame_->SetNotice("No last point is available for this jump.");
         return;
     }
@@ -1420,7 +1424,8 @@ void DrawingCanvas::JumpNearest(vector2::NearestKind kind) {
             : kind == vector2::NearestKind::Intersection ? "No intersection found in the jump area."
             : kind == vector2::NearestKind::Centre ? "No centre found in the jump area."
             : kind == vector2::NearestKind::Quadrant ? "No quadrant point found in the jump area."
-            : "No perpendicular point found in the jump area.");
+            : kind == vector2::NearestKind::Perpendicular ? "No perpendicular point found in the jump area."
+            : "No tangent point found in the jump area.");
         return;
     }
     SetJumpPoint(*target);

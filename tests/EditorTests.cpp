@@ -1981,6 +1981,7 @@ int main(int argc, char** argv) {
         const int centreId = nearestMenu->FindItem("Centre");
         const int quadrantId = nearestMenu->FindItem("Quadrant");
         const int perpendicularId = nearestMenu->FindItem("Perpendicular to last");
+        const int tangentId = nearestMenu->FindItem("Tangent from last");
         Check(nearestId != wxNOT_FOUND && !nearestMenu->IsEnabled(nearestId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(nearestId), "nearest endpoint requires current point");
         Check(midpointId != wxNOT_FOUND && !nearestMenu->IsEnabled(midpointId) &&
@@ -1998,6 +1999,11 @@ int main(int argc, char** argv) {
               !lastOnlyMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(perpendicularId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(perpendicularId),
               "perpendicular requires both current and last points");
+        Check(tangentId != wxNOT_FOUND && !nearestMenu->IsEnabled(tangentId) &&
+              !currentOnlyMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(tangentId) &&
+              !lastOnlyMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(tangentId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(tangentId),
+              "tangent requires both current and last points");
         frame->State().Reset();
         wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
         frame->GetEventHandler()->ProcessEvent(view);
@@ -2221,6 +2227,32 @@ int main(int argc, char** argv) {
         const auto* perpendicularLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
         Check(perpendicularLine && perpendicularLine->end.x == 7.25 && perpendicularLine->end.y == 2.5,
               "fixed perpendicular jump completes active line");
+
+        Document tangentDoc;
+        tangentDoc.drawingScale = 2;
+        tangentDoc.layers[0].elements.push_back(Element{Circle{{10.25, 2.5}, 5}});
+        frame->State().Reset(tangentDoc);
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "0.25", "2.5");
+        wxCommandEvent tangentEvent(wxEVT_MENU, tangentId);
+        canvas->GetEventHandler()->ProcessEvent(tangentEvent);
+        Check(close(canvas->Candidate(), 0.25, 2.5) && !frame->State().LastPoint() && !frame->State().IsModified(),
+              "tangent without last preserves current and document");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "100", "100");
+        canvas->GetEventHandler()->ProcessEvent(tangentEvent);
+        Check(close(canvas->Candidate(), 100, 100) && close(frame->State().PendingPoint(), 0.25, 2.5) && !frame->State().IsModified(),
+              "missing tangent preserves current and active operation");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        canvas->GetEventHandler()->ProcessEvent(tangentEvent);
+        const double tangentY = 2.5 - std::sqrt(18.75);
+        Check(close(canvas->Candidate(), 7.75, tangentY) && close(frame->State().PendingPoint(), 0.25, 2.5) && !frame->State().IsModified(),
+              "tangent uses last, scaled area, and bypasses snap without editing");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* tangentLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
+        Check(tangentLine && std::abs(tangentLine->end.x - 7.75) < 1e-8 && std::abs(tangentLine->end.y - tangentY) < 1e-8,
+              "fixed tangent jump completes active line");
     }
     frame->State().Reset();
     frame->Destroy();
