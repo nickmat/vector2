@@ -67,6 +67,8 @@ enum {
     ID_JumpNearestEndpoint,
     ID_JumpNearestMidpoint,
     ID_JumpNearestIntersection,
+    ID_JumpNearestCentre,
+    ID_JumpNearestQuadrant,
     ID_JumpArea
 };
 constexpr double MinZoom = 0.001;
@@ -1236,6 +1238,8 @@ DrawingCanvas::DrawingCanvas(MainFrame* frame)
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Endpoint); }, ID_JumpNearestEndpoint);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Midpoint); }, ID_JumpNearestMidpoint);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Intersection); }, ID_JumpNearestIntersection);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Centre); }, ID_JumpNearestCentre);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { JumpNearest(vector2::NearestKind::Quadrant); }, ID_JumpNearestQuadrant);
     Bind(wxEVT_MIDDLE_DOWN, &DrawingCanvas::OnMiddleDown, this);
     Bind(wxEVT_MIDDLE_UP, &DrawingCanvas::OnMiddleUp, this);
     Bind(wxEVT_MOTION, &DrawingCanvas::OnMotion, this);
@@ -1313,9 +1317,13 @@ std::unique_ptr<wxMenu> vector2::CreateJumpMenu(bool hasCurrent, bool hasLast) {
     nearest->Append(ID_JumpNearestEndpoint, "End point");
     nearest->Append(ID_JumpNearestMidpoint, "Mid point");
     nearest->Append(ID_JumpNearestIntersection, "Intersect");
+    nearest->Append(ID_JumpNearestCentre, "Centre");
+    nearest->Append(ID_JumpNearestQuadrant, "Quadrant");
     nearest->Enable(ID_JumpNearestEndpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestMidpoint, hasCurrent);
     nearest->Enable(ID_JumpNearestIntersection, hasCurrent);
+    nearest->Enable(ID_JumpNearestCentre, hasCurrent);
+    nearest->Enable(ID_JumpNearestQuadrant, hasCurrent);
     menu->AppendSubMenu(nearest, "Jump nearest");
     return menu;
 }
@@ -1400,7 +1408,9 @@ void DrawingCanvas::JumpNearest(vector2::NearestKind kind) {
     if (!target) {
         frame_->SetNotice(kind == vector2::NearestKind::Endpoint ? "No endpoint found in the jump area."
             : kind == vector2::NearestKind::Midpoint ? "No midpoint found in the jump area."
-            : "No intersection found in the jump area.");
+            : kind == vector2::NearestKind::Intersection ? "No intersection found in the jump area."
+            : kind == vector2::NearestKind::Centre ? "No centre found in the jump area."
+            : "No quadrant point found in the jump area.");
         return;
     }
     SetJumpPoint(*target);

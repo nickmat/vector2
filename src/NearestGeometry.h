@@ -14,7 +14,7 @@ inline bool ValidJumpAreaWidth(double width) {
     return std::isfinite(width) && width > 0 && width / 2 > 0;
 }
 
-enum class NearestKind { Endpoint, Midpoint, Intersection };
+enum class NearestKind { Endpoint, Midpoint, Intersection, Centre, Quadrant };
 
 inline double MidCoordinate(double a, double b) {
     return std::signbit(a) != std::signbit(b) ? (a + b) / 2 : a + (b - a) / 2;
@@ -75,6 +75,20 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
             if (closed) segment(points.back(), points.front());
         }
     };
+    const auto curve = [&](Point centre, double radius, const ArcGeometry* arc) {
+        if (!FinitePoint(centre) || !std::isfinite(radius) || radius < 1e-9) return;
+        if (kind == NearestKind::Centre) {
+            consider(centre);
+        } else if (kind == NearestKind::Quadrant) {
+            const Point points[] = {{centre.x + radius, centre.y}, {centre.x, centre.y + radius},
+                                    {centre.x - radius, centre.y}, {centre.x, centre.y - radius}};
+            for (int i = 0; i < 4; ++i) {
+                const double angle = i * ArcPi / 2;
+                if (!arc || ArcContainsAngle(*arc, angle) ||
+                    std::abs(std::remainder(angle - arc->start, ArcTurn)) <= 1e-12) consider(points[i]);
+            }
+        }
+    };
     std::function<void(const Element&)> visit = [&](const Element& element) {
         if (const auto* line = As<Line>(element)) {
             if (kind == NearestKind::Endpoint) { consider(line->start); consider(line->end); }
@@ -85,18 +99,25 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
             vertices(polygon->points, true);
         } else if (const auto* group = As<Group>(element)) {
             for (const auto& child : group->children) visit(child);
-        } else if (kind == NearestKind::Endpoint) {
-            if (const auto* arc = As<CentreArc>(element)) {
-                        const auto geometry = Geometry(*arc);
-                        if (geometry) {
-                            consider(arc->start);
-                            consider(ArcPoint(*geometry, geometry->start + geometry->sweep));
-                        }
-                    } else if (const auto* arc = As<ThreePointArc>(element)) {
-                        if (ValidThreePointArc(*arc)) { consider(arc->start); consider(arc->end); }
-                    }
-                }
-            };
+        } else if (const auto* circle = As<Circle>(element)) {
+            curve(circle->centre, circle->radius, nullptr);
+        } else if (const auto* arc = As<CentreArc>(element)) {
+            const auto geometry = Geometry(*arc);
+            if (geometry) {
+                if (kind == NearestKind::Endpoint) {
+                    consider(arc->start);
+                    consider(ArcPoint(*geometry, geometry->start + geometry->sweep));
+                } else curve(geometry->centre, geometry->radius, &*geometry);
+            }
+        } else if (const auto* arc = As<ThreePointArc>(element)) {
+            if (kind == NearestKind::Endpoint) {
+                if (ValidThreePointArc(*arc)) { consider(arc->start); consider(arc->end); }
+            } else if (kind == NearestKind::Centre || kind == NearestKind::Quadrant) {
+                const auto geometry = Geometry(*arc);
+                if (geometry) curve(geometry->centre, geometry->radius, &*geometry);
+            }
+        }
+    };
     for (const auto& layer : document.layers)
         if (layer.visible) for (const auto& element : layer.elements) visit(element);
     for (std::size_t i = 0; i < segments.size(); ++i) {

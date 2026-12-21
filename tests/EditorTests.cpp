@@ -1978,12 +1978,18 @@ int main(int argc, char** argv) {
         const int nearestId = nearestMenu->FindItem("End point");
         const int midpointId = nearestMenu->FindItem("Mid point");
         const int intersectionId = nearestMenu->FindItem("Intersect");
+        const int centreId = nearestMenu->FindItem("Centre");
+        const int quadrantId = nearestMenu->FindItem("Quadrant");
         Check(nearestId != wxNOT_FOUND && !nearestMenu->IsEnabled(nearestId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(nearestId), "nearest endpoint requires current point");
         Check(midpointId != wxNOT_FOUND && !nearestMenu->IsEnabled(midpointId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(midpointId), "nearest midpoint requires current point");
         Check(intersectionId != wxNOT_FOUND && !nearestMenu->IsEnabled(intersectionId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(intersectionId), "nearest intersection requires current point");
+        Check(centreId != wxNOT_FOUND && !nearestMenu->IsEnabled(centreId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(centreId), "nearest centre requires current point");
+        Check(quadrantId != wxNOT_FOUND && !nearestMenu->IsEnabled(quadrantId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(quadrantId), "nearest quadrant requires current point");
         frame->State().Reset();
         wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
         frame->GetEventHandler()->ProcessEvent(view);
@@ -2154,6 +2160,34 @@ int main(int argc, char** argv) {
         const auto* intersectLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
         Check(intersectLine && intersectLine->end.x == 9.25 && intersectLine->end.y == 2.5,
               "fixed intersection jump completes active line");
+
+        Document curveDoc;
+        curveDoc.drawingScale = 2;
+        curveDoc.layers[0].elements.push_back(Element{Circle{{9.25, 2.5}, 3}});
+        frame->State().Reset(curveDoc);
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "100", "100");
+        wxCommandEvent centreEvent(wxEVT_MENU, centreId);
+        wxCommandEvent quadrantEvent(wxEVT_MENU, quadrantId);
+        canvas->GetEventHandler()->ProcessEvent(centreEvent);
+        canvas->GetEventHandler()->ProcessEvent(quadrantEvent);
+        Check(close(canvas->Candidate(), 100, 100) && close(frame->State().PendingPoint(), 0, 0) && !frame->State().IsModified(),
+              "missing centre and quadrant preserve current and active operation");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        canvas->GetEventHandler()->ProcessEvent(centreEvent);
+        Check(close(canvas->Candidate(), 9.25, 2.5) && close(frame->State().PendingPoint(), 0, 0) && !frame->State().IsModified(),
+              "centre uses scaled jump area and bypasses snap without editing");
+        RunJump(canvas, JumpKind::Absolute, "12", "2.5");
+        canvas->GetEventHandler()->ProcessEvent(quadrantEvent);
+        Check(close(canvas->Candidate(), 12.25, 2.5) && close(frame->State().PendingPoint(), 0, 0) && !frame->State().IsModified(),
+              "quadrant jump is exact and preserves active operation");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* quadrantLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
+        Check(quadrantLine && quadrantLine->end.x == 12.25 && quadrantLine->end.y == 2.5,
+              "fixed quadrant jump completes active line");
     }
     frame->State().Reset();
     frame->Destroy();

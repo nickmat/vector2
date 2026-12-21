@@ -218,6 +218,66 @@ int main() {
               "intersection rejects invalid search inputs");
     }
 
+    {
+        using namespace vector2;
+        const auto nearest = [](const Document& doc, Point current, double width, NearestKind kind) {
+            return NearestPoint(doc, current, width, kind);
+        };
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document circle;
+        circle.layers[0].elements.push_back(Element{Circle{{2.25, 3.5}, 10}});
+        Check(close(nearest(circle, {-2.75, -1.5}, 10, NearestKind::Centre), 2.25, 3.5),
+              "circle centre on jump square corner is included");
+        Check(!nearest(circle, {-2.75, -1.5}, 9.99, NearestKind::Centre), "centre outside square is excluded");
+        for (const Point p : {Point{12.25, 3.5}, Point{2.25, 13.5}, Point{-7.75, 3.5}, Point{2.25, -6.5}}) {
+            const auto result = nearest(circle, p, 1, NearestKind::Quadrant);
+            Check(result && result->x == p.x && result->y == p.y, "circle has exact cardinal quadrant coordinates");
+        }
+        Check(close(nearest(circle, {11, 4}, 10, NearestKind::Quadrant), 12.25, 3.5), "nearest quadrant is selected");
+        circle.layers[0].elements.push_back(Element{Circle{{4, 3.5}, 2}});
+        Check(close(nearest(circle, {4.1, 3.5}, 10, NearestKind::Centre), 4, 3.5) &&
+              close(nearest(circle, {6.1, 3.5}, 10, NearestKind::Quadrant), 6, 3.5),
+              "nearest centre and quadrant are ranked across circles");
+        Document arcs;
+        arcs.layers[0].elements.push_back(Element{CentreArc{{0, 0}, {10, 0}, {0, 20}}});
+        Check(close(nearest(arcs, {0, 0}, 1, NearestKind::Centre), 0, 0), "centre arc centre is available");
+        Check(close(nearest(arcs, {10, 0}, 1, NearestKind::Quadrant), 10, 0) &&
+              close(nearest(arcs, {0, 10}, 1, NearestKind::Quadrant), 0, 10), "arc endpoint quadrants are included");
+        Check(!nearest(arcs, {-10, 0}, 1, NearestKind::Quadrant) &&
+              !nearest(arcs, {0, -10}, 1, NearestKind::Quadrant), "quadrants outside centre arc are excluded");
+        arcs.layers[0].elements = {Element{CentreArc{{0, 0}, {1, -1}, {1, 1}}}};
+        Check(close(nearest(arcs, {std::sqrt(2.0), 0}, 0.1, NearestKind::Quadrant), std::sqrt(2.0), 0),
+              "quadrant inside arc crossing zero angle is included");
+        arcs.layers[0].elements = {Element{ThreePointArc{{10, 0}, {-10, 0}, {0, -10}}}};
+        Check(close(nearest(arcs, {0, 0}, 1, NearestKind::Centre), 0, 0), "three-point arc centre is computed");
+        Check(close(nearest(arcs, {0, -10}, 1, NearestKind::Quadrant), 0, -10) &&
+              !nearest(arcs, {0, 10}, 1, NearestKind::Quadrant), "quadrant follows reverse arc sweep");
+        arcs.layers[0].elements = {Element{ThreePointArc{{-10, 0}, {10, 0}, {0, 0}}}};
+        Check(!nearest(arcs, {0, 0}, 2, NearestKind::Centre) && !nearest(arcs, {10, 0}, 2, NearestKind::Quadrant),
+              "collinear three-point arcs have no centre or quadrants");
+        Document grouped;
+        Group inner;
+        inner.children.push_back(Element{Circle{{-20, -20}, 3}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        grouped.layers[0].elements.push_back(Element{outer});
+        grouped.layers.push_back(Layer{"hidden", false, {Element{Circle{{-19, -20}, 4}}}});
+        Check(close(nearest(grouped, {-19, -20}, 10, NearestKind::Centre), -20, -20) &&
+              close(nearest(grouped, {-17, -20}, 2, NearestKind::Quadrant), -17, -20),
+              "nearest centre and quadrant search nested visible groups outside the page");
+        grouped.layers[0].visible = false;
+        Check(!nearest(grouped, {-19, -20}, 10, NearestKind::Centre), "hidden circles are excluded");
+        Document noncurves;
+        noncurves.layers[0].elements.push_back(Element{Line{{0, 0}, {10, 0}}});
+        Check(!nearest(noncurves, {0, 0}, 10, NearestKind::Centre) &&
+              !nearest(noncurves, {0, 0}, 10, NearestKind::Quadrant), "lines do not offer centres or quadrants");
+        Check(!nearest(circle, {0, 0}, 0, NearestKind::Centre) &&
+              !nearest(circle, {std::numeric_limits<double>::infinity(), 0}, 10, NearestKind::Quadrant),
+              "centre and quadrant reject invalid search inputs");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");
