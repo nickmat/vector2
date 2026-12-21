@@ -167,6 +167,57 @@ int main() {
         Check(p && p->x == max && p->y == max, "midpoint avoids overflow for large coordinates");
     }
 
+    {
+        using namespace vector2;
+        const auto intersection = [](const Document& doc, Point current, double width) {
+            return NearestPoint(doc, current, width, NearestKind::Intersection);
+        };
+        const auto close = [](const std::optional<Point>& p, double x, double y) {
+            return p && std::abs(p->x - x) < 1e-8 && std::abs(p->y - y) < 1e-8;
+        };
+        Document doc;
+        doc.layers[0].elements = {Element{Line{{-5, 5}, {15, 5}}}, Element{Line{{5, -5}, {5, 15}}}};
+        Check(close(intersection(doc, {0, 0}, 10), 5, 5), "intersection includes square corner");
+        Check(!intersection(doc, {0, 0}, 9.99), "intersection excludes points outside square");
+        doc.layers[0].elements.push_back(Element{Line{{2, -5}, {2, 15}}});
+        Check(close(intersection(doc, {0, 0}, 12), 2, 5), "intersection selects nearest crossing");
+        Document touching;
+        touching.layers[0].elements = {Element{Line{{0, 0}, {10, 0}}}, Element{Line{{10, 0}, {10, 10}}}};
+        Check(!intersection(touching, {10, 0}, 10), "shared endpoints are not intersections");
+        touching.layers[0].elements[1] = Element{Line{{5, 0}, {5, 10}}};
+        Check(close(intersection(touching, {5, 0}, 10), 5, 0), "endpoint touching line interior is an intersection");
+        touching.layers[0].elements[1] = Element{Line{{5, 0}, {15, 0}}};
+        Check(!intersection(touching, {5, 0}, 20), "overlapping collinear segments have no unique intersection");
+        touching.layers[0].elements[1] = Element{Line{{11, -1}, {11, 1}}};
+        Check(!intersection(touching, {11, 0}, 20), "extended lines do not count as intersections");
+        Document oblique;
+        oblique.layers[0].elements = {Element{Line{{-20, -20}, {-10, -10}}}, Element{Line{{-20, -10}, {-10, -20}}}};
+        Check(close(intersection(oblique, {-15, -15}, 1), -15, -15),
+              "oblique segments crossing outside the page are found even when endpoints are outside the area");
+        Document paths;
+        paths.layers[0].elements.push_back(Element{vector2::Polyline{{{-4, -4}, {4, 4}, {-4, 4}, {4, -4}}}});
+        Check(close(intersection(paths, {0, 0}, 2), 0, 0), "self-crossing polyline segments intersect");
+        paths.layers[0].elements.clear();
+        paths.layers[0].elements.push_back(Element{vector2::Polygon{{{0, 0}, {10, 0}, {10, 10}}}});
+        Group inner;
+        inner.children.push_back(Element{Line{{0, 5}, {6, 5}}});
+        Group outer;
+        outer.children.push_back(Element{inner});
+        paths.layers.push_back(Layer{"visible", true, {Element{outer}}});
+        paths.layers.push_back(Layer{"hidden", false, {Element{Line{{4, 0}, {4, 10}}}}});
+        Check(close(intersection(paths, {5, 5}, 2), 5, 5), "polygon closing edge intersects nested visible group");
+        paths.layers[1].visible = false;
+        Check(!intersection(paths, {5, 5}, 2), "hidden segments are excluded");
+        Document curves;
+        curves.layers[0].elements = {Element{Line{{-10, 0}, {10, 0}}}, Element{Circle{{0, 0}, 5}},
+                                     Element{CentreArc{{0, 0}, {5, 0}, {0, 5}}},
+                                     Element{ThreePointArc{{0, -5}, {0, 5}, {0, 1}}}};
+        Check(!intersection(curves, {0, 0}, 2) && !intersection(curves, {5, 0}, 2),
+              "circles and arcs, including straight three-point arcs, are not considered");
+        Check(!intersection(doc, {0, 0}, 0) && !intersection(doc, {std::numeric_limits<double>::infinity(), 0}, 10),
+              "intersection rejects invalid search inputs");
+    }
+
     vector2::DrawingState state;
     Check(!state.IsModified(), "new document is clean");
     Check(state.ConfirmPoint({10, 20}), "accept start point");

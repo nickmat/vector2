@@ -2,6 +2,7 @@
 
 #include "Document.h"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -13,10 +14,30 @@ inline bool ValidJumpAreaWidth(double width) {
     return std::isfinite(width) && width > 0 && width / 2 > 0;
 }
 
-enum class NearestKind { Endpoint, Midpoint };
+enum class NearestKind { Endpoint, Midpoint, Intersection };
 
 inline double MidCoordinate(double a, double b) {
     return std::signbit(a) != std::signbit(b) ? (a + b) / 2 : a + (b - a) / 2;
+}
+
+inline std::optional<Point> SegmentIntersection(Point a, Point b, Point c, Point d) {
+    if (!FinitePoint(a) || !FinitePoint(b) || !FinitePoint(c) || !FinitePoint(d)) return {};
+    const auto same = [](Point p, Point q) { return p.x == q.x && p.y == q.y; };
+    if (same(a, c) || same(a, d) || same(b, c) || same(b, d)) return {};
+    const double rx = b.x - a.x, ry = b.y - a.y;
+    const double sx = d.x - c.x, sy = d.y - c.y;
+    const double qx = c.x - a.x, qy = c.y - a.y;
+    const double scale = std::max({std::abs(rx), std::abs(ry), std::abs(sx), std::abs(sy), std::abs(qx), std::abs(qy)});
+    if (!std::isfinite(scale) || scale == 0) return {};
+    const double rX = rx / scale, rY = ry / scale, sX = sx / scale, sY = sy / scale;
+    const double qX = qx / scale, qY = qy / scale;
+    const double denominator = rX * sY - rY * sX;
+    if (denominator == 0) return {};
+    const double t = (qX * sY - qY * sX) / denominator;
+    const double u = (qX * rY - qY * rX) / denominator;
+    if (!std::isfinite(t) || !std::isfinite(u) || t < 0 || t > 1 || u < 0 || u > 1) return {};
+    const Point point{a.x * (1 - t) + b.x * t, a.y * (1 - t) + b.y * t};
+    return FinitePoint(point) ? std::optional<Point>{point} : std::nullopt;
 }
 
 inline std::optional<Point> NearestPoint(const Document& document, Point current, double areaWidth, NearestKind kind) {
@@ -35,22 +56,29 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
             best = distance; bestScaled = scaled; result = point;
         }
     };
-    const auto midpoint = [&](Point a, Point b) {
-        if (FinitePoint(a) && FinitePoint(b))
+    std::vector<Line> segments;
+    const auto segment = [&](Point a, Point b) {
+        if (!FinitePoint(a) || !FinitePoint(b)) return;
+        if (kind == NearestKind::Midpoint) {
             consider({MidCoordinate(a.x, b.x), MidCoordinate(a.y, b.y)});
+        } else if (kind == NearestKind::Intersection &&
+                   std::min(a.x, b.x) <= current.x + half && std::max(a.x, b.x) >= current.x - half &&
+                   std::min(a.y, b.y) <= current.y + half && std::max(a.y, b.y) >= current.y - half) {
+            segments.push_back({a, b});
+        }
     };
     const auto vertices = [&](const std::vector<Point>& points, bool closed) {
         if (kind == NearestKind::Endpoint) {
             for (Point point : points) consider(point);
         } else if (points.size() >= 2) {
-            for (std::size_t i = 1; i < points.size(); ++i) midpoint(points[i - 1], points[i]);
-            if (closed) midpoint(points.back(), points.front());
+            for (std::size_t i = 1; i < points.size(); ++i) segment(points[i - 1], points[i]);
+            if (closed) segment(points.back(), points.front());
         }
     };
     std::function<void(const Element&)> visit = [&](const Element& element) {
         if (const auto* line = As<Line>(element)) {
             if (kind == NearestKind::Endpoint) { consider(line->start); consider(line->end); }
-            else midpoint(line->start, line->end);
+            else segment(line->start, line->end);
         } else if (const auto* polyline = As<Polyline>(element)) {
             vertices(polyline->points, false);
         } else if (const auto* polygon = As<Polygon>(element)) {
@@ -71,6 +99,12 @@ inline std::optional<Point> NearestPoint(const Document& document, Point current
             };
     for (const auto& layer : document.layers)
         if (layer.visible) for (const auto& element : layer.elements) visit(element);
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        for (std::size_t j = i + 1; j < segments.size(); ++j) {
+            const auto point = SegmentIntersection(segments[i].start, segments[i].end, segments[j].start, segments[j].end);
+            if (point) consider(*point);
+        }
+    }
     return result;
 }
 

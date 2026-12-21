@@ -1977,10 +1977,13 @@ int main(int argc, char** argv) {
         auto* nearestMenu = menu->FindItemByPosition(1)->GetSubMenu();
         const int nearestId = nearestMenu->FindItem("End point");
         const int midpointId = nearestMenu->FindItem("Mid point");
+        const int intersectionId = nearestMenu->FindItem("Intersect");
         Check(nearestId != wxNOT_FOUND && !nearestMenu->IsEnabled(nearestId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(nearestId), "nearest endpoint requires current point");
         Check(midpointId != wxNOT_FOUND && !nearestMenu->IsEnabled(midpointId) &&
               enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(midpointId), "nearest midpoint requires current point");
+        Check(intersectionId != wxNOT_FOUND && !nearestMenu->IsEnabled(intersectionId) &&
+              enabledMenu->FindItemByPosition(1)->GetSubMenu()->IsEnabled(intersectionId), "nearest intersection requires current point");
         frame->State().Reset();
         wxCommandEvent view(wxEVT_MENU, frame->GetMenuBar()->FindMenuItem("View", "View mode"));
         frame->GetEventHandler()->ProcessEvent(view);
@@ -2129,6 +2132,28 @@ int main(int argc, char** argv) {
         const auto* midpointLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
         Check(midpointLine && midpointLine->end.x == 9.25 && midpointLine->end.y == 2.5,
               "fixed midpoint jump completes active line exactly");
+
+        Document crossingDoc;
+        crossingDoc.drawingScale = 2;
+        crossingDoc.layers[0].elements = {Element{Line{{8, 2.5}, {10, 2.5}}}, Element{Line{{9.25, 1}, {9.25, 4}}}};
+        frame->State().Reset(crossingDoc);
+        frame->GetEventHandler()->ProcessEvent(lineMode);
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        RunJump(canvas, JumpKind::Absolute, "100", "100");
+        wxCommandEvent intersectionEvent(wxEVT_MENU, intersectionId);
+        canvas->GetEventHandler()->ProcessEvent(intersectionEvent);
+        Check(close(canvas->Candidate(), 100, 100) && close(frame->State().PendingPoint(), 0, 0) && !frame->State().IsModified(),
+              "missing intersection preserves current and active operation");
+        RunJump(canvas, JumpKind::Absolute, "0", "0");
+        canvas->GetEventHandler()->ProcessEvent(intersectionEvent);
+        Check(close(canvas->Candidate(), 9.25, 2.5) && close(frame->State().PendingPoint(), 0, 0) && !frame->State().IsModified(),
+              "intersection uses scaled jump area and bypasses snap without editing");
+        Mouse(canvas, wxEVT_MOTION, 400, 250);
+        Mouse(canvas, wxEVT_LEFT_DOWN, 300, 200);
+        const auto* intersectLine = As<Line>(frame->State().GetDocument().layers[0].elements.back());
+        Check(intersectLine && intersectLine->end.x == 9.25 && intersectLine->end.y == 2.5,
+              "fixed intersection jump completes active line");
     }
     frame->State().Reset();
     frame->Destroy();
